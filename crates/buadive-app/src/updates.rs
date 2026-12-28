@@ -324,7 +324,14 @@ fn cleanup_previous_exes(install_dir: &Path) {
     }
 }
 
+/// Fork change: self-update is switched off. With this `true`, `check()` never contacts
+/// GitHub and never downloads an installer, so nothing can be staged or installed.
+const UPDATES_DISABLED: bool = true;
+
 pub async fn check() -> Result<String> {
+    if UPDATES_DISABLED {
+        return Ok("Updates disabled in this fork".into());
+    }
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = LOCK.lock().await;
     if let Some(p) = PENDING.lock().as_ref() {
