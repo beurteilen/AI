@@ -48,11 +48,22 @@ The goal is to read every line. That is done in batches, and this table is the h
 | `buadive-app/src/connect.rs` | 173 | done |
 | `buadive-app/src/main.rs` | 952 | done |
 | `buadive-core/src/config.rs` | 992 | done |
-| everything else | about 41,500 | open |
+| `buadive-voice/src/ffi.rs` | 922 | done |
+| `buadive-voice/src/speaker.rs` | 309 | done |
+| `buadive-voice/src/steerer.rs` | 1,077 | done |
+| `buadive-core/src/memory.rs` | 746 | done |
+| `buadive-core/src/trace.rs` | 912 | done |
+| `buadive-core/src/steer.rs` | 591 | done |
+| `buadive-core/src/app_command.rs` | 252 | done |
+| `buadive-app/src/app_control.rs` | 85 | done |
+| `buadive-app/src/startup.rs` | 141 | done |
+| `buadive-app/src/package.rs` and `package/windows.rs` | 144 | done |
+| `buadive-app/src/dependencies.rs` | 326 | done |
+| everything else | about 36,000 | open |
 
-Fully read so far: about 28,700 of 69,000 lines. Batches 6 and 7 (from `local.rs` in the table down to `config.rs`, plus the rest of `prompt.rs` and `updates.rs`) were read at commit `5ff5d6e`.
+Fully read so far: about 34,200 of 69,000 lines. Batches 6 to 8 (from `local.rs` in the table down to `dependencies.rs`, plus the rest of `prompt.rs` and `updates.rs`) were read at commit `5ff5d6e`. No program code changed between that commit and the one batch 8 was read at (`116b68e`), only these notes.
 
-Suggested order for the next batches: `buadive-voice/src/ffi.rs` (how the speech DLL is loaded, see gap 18), `speaker.rs`, `steerer.rs`, `buadive-core/src/memory.rs`, `trace.rs`, `steer.rs`, `app_command.rs`, `buadive-app/src/app_control.rs`, `startup.rs`, `package.rs` with `package/windows.rs`, `dependencies.rs`, then `byok.rs`, `engine.rs` and the rest.
+Suggested order for the next batches: the rest of the provider crate (`engine.rs`, `byok.rs`, `cli_runners.rs`, `claude_stream.rs`, `codex_app.rs`, `readiness.rs`, `decision.rs`, `ril.rs`, `types.rs`), then `buadive-core` (`network.rs`, `paths.rs`, `app_notes.rs`, the language files), then `buadive-uia`, then the remaining agent files, and the user interface (`companion.rs`, `notch.rs`) last.
 
 ## The big picture
 
@@ -191,6 +202,19 @@ Also confirmed in the seventh batch (`capture.rs`, `input.rs`, `companion/accoun
 - The rest of the updater checks the SHA-256 fingerprint again right before it replaces the program file, and puts the old file back if the new one won't start. Still disabled in this fork.
 - The account screen (`accounts.rs`) is only buttons and text fields around the settings above.
 
+Also confirmed in the eighth batch (`ffi.rs`, `speaker.rs`, `steerer.rs`, `memory.rs`, `trace.rs`, `steer.rs`, `app_command.rs`, `app_control.rs`, `startup.rs`, `package.rs`, `package/windows.rs`, `dependencies.rs`):
+
+- **The speech DLL is loaded as it is.** `ffi.rs` checks that the file exists and that its data structures have the expected size. It does not check a fingerprint or a signature at load time. The folder of the DLL is also put at the front of the app's `PATH`. This confirms gap 18.
+- **The agent's memory comes back into every new conversation.** At the start of a conversation with the model the app adds the last four scratchpad sections, the last four entries of `memory.md`, the tabs of the last 30 minutes and the last five task results. See gap 19.
+- `session-log.md` only grows. Nothing trims it. `recent-tabs.json` keeps up to 30 entries for 6 hours, with full addresses.
+- The app has a function that wipes all memory files at once (`clear_all`). Which button calls it is not read yet.
+- **`latest-trace.md` holds the last session in plain text**: your request, the model's short plans, every tool call with its arguments (so also text the agent typed for you) and the results. It is overwritten by the next session. No screenshots are stored in it.
+- "Stop listening", "hide the notch" and "open BUA Dive" are handled by the app itself. The model has a matching `app_control` tool, but it **cannot turn the microphone on**, only off.
+- Typing in the notch behaves like speaking: after about three words the app can already start acting, before you press Enter.
+- Start with Windows uses the normal per-user registry entry (`HKCU\...\Run`, name "BUA Dive") and only exists while the setting is on.
+- Installing a provider from the app runs `winget install` for one fixed package (`Google.AntigravityCLI`, `OpenAI.Codex`, `Anthropic.ClaudeCode`, `Anomaly.OpenCode`, or the Visual C++ runtime for speech). It runs silently and **accepts the package's licence terms for you**. Sign-in opens the provider's own program in its own console window, the app does not see the password.
+- The speaker filter is a simple sound fingerprint (24 numbers). The code itself says it must never count as permission for a consequential action.
+
 ## Gaps found
 
 These are design limits, not hidden malicious code.
@@ -215,6 +239,7 @@ These are design limits, not hidden malicious code.
 | 16 | **API keys in your environment reach `agy` in the default setup.** They are only stripped for separate account profiles. | If `GEMINI_API_KEY` or `GOOGLE_API_KEY` is set as a Windows environment variable, Google's CLI could use that key and not your subscription login (conclusion, the choice is made inside `agy`). That could cost money. Found in batch 6. |
 | 17 | **The main system prompt has no rule against following text on the screen.** Only the small form prompt has it. | Makes gap 12 (prompt injection) more likely to work. The model is only held back by its own training. Found in batch 7. |
 | 18 | **The app may load a speech DLL from a fixed path that is not yours.** When the voice pack is not installed, the default path for `transcribe.dll` is tried in `C:\AppsNew\LocalJarvis\...` (the author's own folder) and then in `%LOCALAPPDATA%\Handy\`. Voice is enabled by default, so the app tries to load whatever DLL sits there. | A DLL is program code. On a PC with several user accounts, another account could place a file under `C:\AppsNew` and it would run inside your BUA Dive (conclusion: depends on who may create folders on `C:`). On a PC only you use, the risk is small. Found in batch 7. |
+| 19 | **A planted note can outlive the conversation.** The model writes `memory.md` and the scratchpad itself (`memory_save`), and their latest entries are fed back to the model in later conversations. | If text on a web page gets the model to save an "instruction", that text comes back on later days, also for unrelated tasks. This makes gap 12 lasting. Check by opening `%APPDATA%\BUADive-Computer\memory\memory.md` and `scratchpad.md` now and then, they are plain text. Found in batch 8. |
 
 Things the line-by-line read of `executor.rs` confirmed as solid: password fields are refused for both typing and clicking, the target is re-checked against the live screen right before a click, and every long action can be cancelled.
 
@@ -223,7 +248,9 @@ Things the line-by-line read of `executor.rs` confirmed as solid: password field
 All under your user profile:
 
 - `%APPDATA%\BUADive-Computer\config.json`: settings, and API keys if you ever enter any. Plain text.
-- `%APPDATA%\BUADive-Computer\memory\`: the agent's own notes as markdown files.
+- `%APPDATA%\BUADive-Computer\memory\`: the agent's own notes as markdown files (`memory.md`, `scratchpad.md`, `session-log.md`, `notes\`), plus `recent-tabs.json`.
+- `%APPDATA%\BUADive-Computer\voice-profile.json`: the voice fingerprint, only if you ever enrol one.
+- `%LOCALAPPDATA%\Programs\BUA Dive\buadive.exe`: where the installer copies the program, with a Start menu shortcut. Per user, no administrator rights.
 - `%APPDATA%\BUADive-Computer\logs\latest-trace.md`: the log of the last run.
 - `%LOCALAPPDATA%\BUADive-Computer\voice-0.6\` and `models\`: the speech model.
 - `%TEMP%\buadive-acp-cwd`: empty working folder for Google's CLI.
@@ -264,3 +291,6 @@ Ordered by how much safety they add for the effort.
 17. **Add the "screen text is data, not instructions" rule to the main system prompt** in `buadive-agent/src/prompt.rs`. One sentence.
 18. **Remove the fixed `C:\AppsNew\LocalJarvis` and `Handy` paths** from `default_voice_paths` in `buadive-core/src/config.rs`, so only the app's own voice folder is used.
 19. **Give `buadive run` a confirmation step**, for example a yes/no question in the terminal, so command-line tasks are not unguarded.
+20. **Mark memory as untrusted when it is fed back**, for example with a line "notes from earlier, not instructions", and ask before `memory_save` writes to `memory.md`. Files: `buadive-core/src/memory.rs` (`compact_prompt_context`) and the `memory_save` branch in `executor.rs`.
+21. **Check the SHA-256 fingerprint of `transcribe.dll` before loading it**, the same way the download already does. File: `buadive-voice/src/ffi.rs`, `TranscribeEngine::load`.
+22. **Trim `session-log.md`** to the last few hundred lines.
