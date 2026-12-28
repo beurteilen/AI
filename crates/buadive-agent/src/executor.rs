@@ -484,10 +484,23 @@ impl ToolExecutor {
 
             "open_app" => {
                 let app = args.get("app").and_then(|v| v.as_str()).unwrap_or("").trim();
-                let extra_args = args.get("args").and_then(|v| v.as_str());
                 if app.is_empty() {
                     return Err(anyhow!("open_app requires 'app'"));
                 }
+                // Fork change: launch arguments from the model are refused. They used to reach
+                // `ShellExecuteW` unchanged, so `open_app` could start any program with any
+                // command line (for example PowerShell with a script) and no confirmation.
+                let has_args = match args.get("args") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::String(s)) => !s.trim().is_empty(),
+                    Some(_) => true,
+                };
+                if has_args {
+                    return Err(anyhow!(
+                        "Blocked: open_app does not accept 'args' in this build; launch the app without arguments"
+                    ));
+                }
+                let extra_args: Option<&str> = None;
                 let app_low = app.to_ascii_lowercase();
                 if is_self_target_query(&app_low) {
                     return Err(anyhow!(
