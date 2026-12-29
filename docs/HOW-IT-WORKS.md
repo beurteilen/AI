@@ -99,11 +99,17 @@ The goal is to read every line. That is done in batches, and this table is the h
 | `buadive-app/src/notch/windows.rs` | 672 | done |
 | `buadive-app/src/instance.rs`, `instance/windows.rs`, `art.rs` | 177 | done |
 | `buadive-app/src/companion.rs` | 3,865 | done |
-| everything else (tests, examples, macOS-only files) | about 5,050 | open |
+| `buadive-agent/tests/` (4 files) | 1,207 | done |
+| `buadive-agent/examples/` (2 files) | 425 | done |
+| `buadive-app/tests/` (2 files), `buadive-providers/tests/` (2 files) | 507 | done |
+| macOS only: `buadive-uia/src/engine/macos.rs`, `watcher/macos.rs` | 1,004 | done |
+| macOS only: `buadive-cursor/src/input/macos.rs`, `screenshot/macos.rs`, `panel/macos.rs`, `apps/macos.rs`, `lens/macos.rs`, `clipboard/macos.rs` | 1,328 | done |
+| macOS only: `buadive-app/src/notch/macos.rs`, `package/macos.rs`, `instance/macos.rs`, `buadive-agent/src/sandbox/macos.rs` | 596 | done |
+| everything else | 0 | nothing left |
 
-Fully read so far: about 64,200 of 69,000 lines. **Every file that is built into the Windows app is now read.** What is left are test files, two example programs and the macOS-only files, none of which run on your PC. Batches 6 to 14 were read at commit `5ff5d6e` or later. No program code changed since then, only these notes.
+**Fully read: all of it, about 69,000 lines in 7 crates, every `.rs` file including tests, examples and the macOS-only files.** Batches 6 to 15 were read at commit `5ff5d6e` or later. No program code changed since then, only these notes. Overall result: no malicious code and nothing that sends your data to the author. The real risks are the design gaps listed below. If the fork is updated from the original project, only the changed files need to be read again (`git diff --stat <old>..<new>` shows them).
 
-Suggested order for the last batches: the tests and examples (`buadive-agent/tests/`, `buadive-agent/examples/`, `buadive-app/tests/`, `buadive-providers/tests/`, about 2,100 lines), then the macOS-only files (`engine/macos.rs`, `input/macos.rs`, `notch/macos.rs`, `screenshot/macos.rs`, `panel/macos.rs` and the small ones, about 2,950 lines).
+Next step is no longer reading but fixing: the list "Ideas for improving your fork" at the end is ordered roughly by when it was found, not by importance. The most valuable ones are 11 (make the excluded-apps list real), 13 to 15 (popup by voice, MCP over HTTP, API keys reaching `agy`), 17 (screen-text rule in the main prompt) and 21 plus 24 (check the speech libraries before loading).
 
 ## The big picture
 
@@ -325,6 +331,13 @@ Also confirmed in the fourteenth batch (`companion.rs`, the main window with Tim
 - "Start with Windows" calls the Run-key code from batch 8. "Install" buttons call the `winget` code from batch 8.
 - The Tests page exists in the code but is hidden from the navigation.
 - The file `welcome-v1` next to `config.json` only remembers that the welcome screens were shown.
+
+Also confirmed in the fifteenth and last batch (tests, examples, macOS-only files):
+
+- **The tests never use a real provider by themselves.** They start a fake model server on this computer (`127.0.0.1`) with scripted answers, a fake `codex.cmd`, and a temporary settings folder. Three tests are marked "ignore" and only run when someone starts them by hand: they send real requests to the signed-in subscription (`latency.rs`, `precompact_bench.rs`) or save a picture of the foreground window into the build folder (`canvas.rs`, and one in `bot.rs`).
+- Some tests do press real keys on the real desktop when run (Escape, Page up, Page down, a scroll). That only matters if you run `cargo test` yourself.
+- The two example programs only check and produce timing numbers from made-up screens.
+- **The macOS files mirror the Windows ones** and are not built on your PC: reading the screen through the macOS accessibility service (password fields are blanked there too), mouse and keyboard through system events, screenshots through ScreenCaptureKit, the notch as a panel, updates by swapping the `.app` folder, single-instance by a lock file next to the settings. Nothing in them goes beyond what the Windows side does.
 
 ## Gaps found
 
