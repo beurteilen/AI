@@ -59,11 +59,20 @@ The goal is to read every line. That is done in batches, and this table is the h
 | `buadive-app/src/startup.rs` | 141 | done |
 | `buadive-app/src/package.rs` and `package/windows.rs` | 144 | done |
 | `buadive-app/src/dependencies.rs` | 326 | done |
-| everything else | about 36,000 | open |
+| `buadive-providers/src/engine.rs` | 827 | done |
+| `buadive-providers/src/byok.rs` | 1,146 | done |
+| `buadive-providers/src/cli_runners.rs` | 665 | done |
+| `buadive-providers/src/claude_stream.rs` | 747 | done |
+| `buadive-providers/src/codex_app.rs` | 799 | done |
+| `buadive-providers/src/readiness.rs`, `decision.rs`, `ril.rs`, `types.rs`, `lib.rs` | 1,250 | done |
+| `buadive-core/src/network.rs` | 737 | done |
+| `buadive-core/src/arabic.rs`, `russian.rs`, `indonesian.rs` | 1,025 | done |
+| `buadive-core/src/app_notes.rs`, `paths.rs`, `lib.rs` | 322 | done |
+| everything else | about 28,500 | open |
 
-Fully read so far: about 34,200 of 69,000 lines. Batches 6 to 8 (from `local.rs` in the table down to `dependencies.rs`, plus the rest of `prompt.rs` and `updates.rs`) were read at commit `5ff5d6e`. No program code changed between that commit and the one batch 8 was read at (`116b68e`), only these notes.
+Fully read so far: about 41,700 of 69,000 lines. **The crates `buadive-providers` and `buadive-core` are now read completely.** Batches 6 to 9 were read at commit `5ff5d6e` or later. No program code changed since then, only these notes.
 
-Suggested order for the next batches: the rest of the provider crate (`engine.rs`, `byok.rs`, `cli_runners.rs`, `claude_stream.rs`, `codex_app.rs`, `readiness.rs`, `decision.rs`, `ril.rs`, `types.rs`), then `buadive-core` (`network.rs`, `paths.rs`, `app_notes.rs`, the language files), then `buadive-uia`, then the remaining agent files, and the user interface (`companion.rs`, `notch.rs`) last.
+Suggested order for the next batches: `buadive-uia` (how the screen is read: `engine.rs`, `engine/windows.rs`, `types.rs`, `helper.rs`, `watcher.rs`, `chromium.rs`), then the rest of `buadive-cursor` (`screenshot.rs`, `clipboard.rs`, `lens.rs`, `cv_watch.rs`, `annotate.rs`, `som.rs`, `overlay.rs`, `caption.rs`), the rest of `buadive-voice` (`corrector.rs`, `silero.rs`, `echo.rs`, `speech_out.rs`), the remaining agent files, and the user interface (`companion.rs`, `notch.rs`) last. The macOS-only files (`*/macos.rs`) are not used on your PC and come at the very end.
 
 ## The big picture
 
@@ -215,6 +224,19 @@ Also confirmed in the eighth batch (`ffi.rs`, `speaker.rs`, `steerer.rs`, `memor
 - Installing a provider from the app runs `winget install` for one fixed package (`Google.AntigravityCLI`, `OpenAI.Codex`, `Anthropic.ClaudeCode`, `Anomaly.OpenCode`, or the Visual C++ runtime for speech). It runs silently and **accepts the package's licence terms for you**. Sign-in opens the provider's own program in its own console window, the app does not see the password.
 - The speaker filter is a simple sound fingerprint (24 numbers). The code itself says it must never count as permission for a consequential action.
 
+Also confirmed in the ninth batch (rest of `buadive-providers`, rest of `buadive-core`):
+
+- **How hard each provider's own tools are switched off differs.** Claude's CLI is started with its tools disabled (`--tools ""`), Codex in a read-only sandbox with every approval declined, Grok and Pi with tools off. For **Antigravity (`agy`), Cursor, Kiro and OpenCode there is no such switch in the start command.** There the only protection is that every permission request is rejected and no extra tool servers are passed in. So the Google route you use is the less locked-down one. This fits the limit already noted in the Google section.
+- Before the first task, and again when the last check is too old, the app sends one tiny test request to the model ("return READY"). It waits up to 18 seconds for it.
+- In API-key mode the requests go straight to `api.openai.com`, `api.anthropic.com` or `generativelanguage.googleapis.com`, unless a different base address is set in the settings. The key travels in a header, never in the address, and is cut out of error messages. The last 10 exchanges are kept in memory only, without the screenshots.
+- For the one-shot command-line route (used for Grok, Pi, and as fallback for Codex, Claude and OpenCode) screenshots are written as files into `%TEMP%\buadive-cli-<id>\` and deleted when the request ends. The `agy` route does not do this.
+- Every provider route gives up after 45 seconds without an answer and kills the helper program.
+- The model's reply is read forgivingly: the JSON may sit inside normal text or a code block. Which tool names are allowed is checked later, not here.
+- An experimental short action format ("RIL") exists. It is off by default and knows only six verbs: click, scroll, key, type, open, done.
+- The internet check opens a connection to `1.1.1.1` and `8.8.8.8` and closes it again. No data is sent. Only if both fail does it try `connectivitycheck.gstatic.com` and `github.com`.
+- The Russian, Arabic and Indonesian files only translate fixed phrases into the English commands from batch 6. The model always gets your original words.
+- Per-app notes (`app-notes.json`, at most 10 apps with 5 lines each) are text you write yourself. They are cleaned of markup and are only shown to the model while that app is in front.
+
 ## Gaps found
 
 These are design limits, not hidden malicious code.
@@ -249,6 +271,7 @@ All under your user profile:
 
 - `%APPDATA%\BUADive-Computer\config.json`: settings, and API keys if you ever enter any. Plain text.
 - `%APPDATA%\BUADive-Computer\memory\`: the agent's own notes as markdown files (`memory.md`, `scratchpad.md`, `session-log.md`, `notes\`), plus `recent-tabs.json`.
+- `%APPDATA%\BUADive-Computer\app-notes.json`: your own per-app notes, if you use that feature.
 - `%APPDATA%\BUADive-Computer\voice-profile.json`: the voice fingerprint, only if you ever enrol one.
 - `%LOCALAPPDATA%\Programs\BUA Dive\buadive.exe`: where the installer copies the program, with a Start menu shortcut. Per user, no administrator rights.
 - `%APPDATA%\BUADive-Computer\logs\latest-trace.md`: the log of the last run.
