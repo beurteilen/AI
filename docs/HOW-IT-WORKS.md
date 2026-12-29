@@ -87,11 +87,19 @@ The goal is to read every line. That is done in batches, and this table is the h
 | `buadive-voice/src/silero.rs` | 220 | done |
 | `buadive-voice/src/resampler.rs`, `ring.rs`, `vad.rs`, `speech_out.rs`, `lib.rs` | 658 | done |
 | `buadive-voice/src/echo.rs` (macOS only) | 134 | done |
-| everything else | about 17,200 | open |
+| `buadive-agent/src/sandbox.rs` and `sandbox/windows.rs` | 600 | done |
+| `buadive-agent/src/bot.rs`, `search.rs` | 522 | done |
+| `buadive-agent/src/tictactoe.rs` | 744 | done |
+| `buadive-agent/src/arena.rs` | 790 | done |
+| `buadive-agent/src/fixture.rs` | 626 | done |
+| `buadive-agent/src/dive4_tests.rs` (tests only) | 789 | done |
+| `buadive-agent/src/draft_stream.rs`, `lens_flow.rs`, `numbers.rs` | 668 | done |
+| `buadive-agent/src/prepare.rs`, `model_profile.rs`, `settle.rs`, `shapes.rs`, `lib.rs` | 617 | done |
+| everything else | about 11,900 | open |
 
-Fully read so far: about 52,000 of 69,000 lines. **Read completely: `buadive-providers`, `buadive-core`, `buadive-voice`, and the Windows side of `buadive-uia` and `buadive-cursor`.** Batches 6 to 11 were read at commit `5ff5d6e` or later. No program code changed since then, only these notes.
+Fully read so far: about 57,400 of 69,000 lines. **Read completely: `buadive-providers`, `buadive-core`, `buadive-voice`, all of `buadive-agent/src`, and the Windows side of `buadive-uia` and `buadive-cursor`.** Batches 6 to 12 were read at commit `5ff5d6e` or later. No program code changed since then, only these notes.
 
-Suggested order for the next batches: the remaining agent files (`sandbox.rs`, `sandbox/windows.rs`, `bot.rs`, `arena.rs`, `tictactoe.rs`, `fixture.rs`, `draft_stream.rs`, `lens_flow.rs`, `search.rs`, `numbers.rs`, `prepare.rs`, `settle.rs`, `shapes.rs`, `model_profile.rs`, `lib.rs`, `dive4_tests.rs`), then the user interface (`notch.rs` 2,095, `notch/windows.rs` 672, `companion.rs` 3,865, `instance.rs`, `art.rs`), then tests and examples, and the macOS-only files (about 2,900 lines) at the very end.
+Suggested order for the next batches: the user interface in `buadive-app` (`notch.rs` 2,095, `notch/windows.rs` 672, `companion.rs` 3,865, `instance.rs` and `instance/windows.rs`, `art.rs`), then the tests and examples (about 2,100 lines), and the macOS-only files (about 3,000 lines) at the very end.
 
 ## The big picture
 
@@ -280,6 +288,17 @@ Also confirmed in the eleventh batch (rest of `buadive-cursor`: overlays, marks,
 - **The speech corrector** fixes brand names in what you said ("you tube" becomes "YouTube", "git hub" becomes "GitHub") from a fixed list of about 37 entries, plus installed app names and button labels currently on screen when a word is one letter off. It leaves a sentence alone if it contains words such as "password", "api key" or "verification code", and it never changes text after "type", "write", "say" or inside quotes. The original sentence is always kept next to the corrected one.
 - Spoken answers are off by default (`Silent`).
 - `caption.rs`, `placement.rs` and `echo.rs` are only built on macOS and do nothing on your PC.
+
+Also confirmed in the twelfth batch (rest of `buadive-agent`):
+
+- **Two small game engines are built in and click without asking the model.** If you say something like "play tic-tac-toe for me", the app recognises Google's green tic-tac-toe board from a screenshot and plays it itself. If you say "beat the bot" or "checkmate", it plays chess, but only when the active page is exactly `chess.com/play/computer` and a game against the computer is running. It reads the move list from the page, picks a move in 65 ms, clicks, and stops if the board or page changes. It cannot be used against human players.
+- **"Show numbers" and "Click number 7"** are understood locally, for numbers 1 to 48. The number mapping is forgotten after 20 seconds, and password fields never get a number.
+- **The sandbox** is a small test window ("BUADive Sandbox Target") the app opens as a copy of itself for its own tests. It writes one small state file `%TEMP%\buadive-sandbox-<id>.json` and deletes it afterwards. It only runs when a test is started (from Settings or `buadive` test commands).
+- **`arena.rs`, `fixture.rs`, `dive4_tests.rs`** are self-tests with made-up screens. They never touch the real desktop: the test sink refuses any window that is not its own fake one.
+- **Streaming text into an editor while the model is still writing** exists but is off by default, and even when on it refuses chats, forms, terminals, password fields and search boxes.
+- **Dive Lens** tells the model in plain words that a gesture alone never approves sending, posting, buying or deleting. A picture of the circled area is only sent when the controls there have no readable names.
+- **Model profiles** only append a short extra paragraph to the prompt for cheaper models. An optional "rescue" model can be used for exactly one turn after two stuck turns, and only if you configured one.
+- `shapes.rs` turns straight lines, rectangles and circles of a drawing into the drawing app's own line, rectangle and ellipse tools (keys `l`, `r`, `o`), unless you ask for freehand.
 
 ## Gaps found
 
