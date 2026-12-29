@@ -68,11 +68,18 @@ The goal is to read every line. That is done in batches, and this table is the h
 | `buadive-core/src/network.rs` | 737 | done |
 | `buadive-core/src/arabic.rs`, `russian.rs`, `indonesian.rs` | 1,025 | done |
 | `buadive-core/src/app_notes.rs`, `paths.rs`, `lib.rs` | 322 | done |
-| everything else | about 28,500 | open |
+| `buadive-uia/src/engine.rs` | 821 | done |
+| `buadive-uia/src/engine/windows.rs` | 1,549 | done |
+| `buadive-uia/src/types.rs` | 826 | done |
+| `buadive-uia/src/helper.rs`, `watcher.rs`, `watcher/windows.rs`, `chromium.rs`, `lib.rs` | 693 | done |
+| `buadive-uia/src/ax.rs` (macOS only) | 157 | done |
+| `buadive-cursor/src/screenshot.rs` and `screenshot/windows.rs` | 706 | done |
+| `buadive-cursor/src/clipboard.rs` and `clipboard/windows.rs` | 252 | done |
+| everything else | about 23,500 | open |
 
-Fully read so far: about 41,700 of 69,000 lines. **The crates `buadive-providers` and `buadive-core` are now read completely.** Batches 6 to 9 were read at commit `5ff5d6e` or later. No program code changed since then, only these notes.
+Fully read so far: about 46,700 of 69,000 lines. **The crates `buadive-providers` and `buadive-core` are now read completely, and the Windows side of `buadive-uia` too** (open there: only the macOS files `engine/macos.rs` and `watcher/macos.rs`). Batches 6 to 10 were read at commit `5ff5d6e` or later. No program code changed since then, only these notes.
 
-Suggested order for the next batches: `buadive-uia` (how the screen is read: `engine.rs`, `engine/windows.rs`, `types.rs`, `helper.rs`, `watcher.rs`, `chromium.rs`), then the rest of `buadive-cursor` (`screenshot.rs`, `clipboard.rs`, `lens.rs`, `cv_watch.rs`, `annotate.rs`, `som.rs`, `overlay.rs`, `caption.rs`), the rest of `buadive-voice` (`corrector.rs`, `silero.rs`, `echo.rs`, `speech_out.rs`), the remaining agent files, and the user interface (`companion.rs`, `notch.rs`) last. The macOS-only files (`*/macos.rs`) are not used on your PC and come at the very end.
+Suggested order for the next batches: the rest of `buadive-cursor` (`lens.rs`, `cv_watch.rs`, `annotate.rs`, `som.rs`, `overlay.rs`, `caption.rs`, `typography.rs`, `placement.rs`, `panel.rs`, `lib.rs`), the rest of `buadive-voice` (`corrector.rs`, `silero.rs`, `echo.rs`, `speech_out.rs`, `vad.rs`, `ring.rs`, `resampler.rs`), the remaining agent and app files, the user interface (`companion.rs`, `notch.rs`) last, and the macOS-only files at the very end.
 
 ## The big picture
 
@@ -237,6 +244,19 @@ Also confirmed in the ninth batch (rest of `buadive-providers`, rest of `buadive
 - The Russian, Arabic and Indonesian files only translate fixed phrases into the English commands from batch 6. The model always gets your original words.
 - Per-app notes (`app-notes.json`, at most 10 apps with 5 lines each) are text you write yourself. They are cleaned of markup and are only shown to the model while that app is in front.
 
+Also confirmed in the tenth batch (`buadive-uia`: how the screen is read as text; screenshots; clipboard):
+
+- **How a window becomes text.** The app asks Windows' accessibility service (UI Automation, the same one screen readers use) for every visible control of the active window, at most 2,400. Each control becomes one short line: an ID such as `e12`, a role (`btn`, `edit`, `link`), its name, its content cut to 64 characters, its position and what can be done with it. This list, plus the titles of up to 8 other open windows and up to 12 browser tab titles, is what the model gets.
+- **Password fields are blanked before anything leaves the app.** If Windows marks a field as a password field, or an input field has the English word "password" in its name, its content is never read and the model only sees `[PROTECTED]`. A test in the code checks exactly this.
+- **Stale-click protection is real.** Right before a click the control is read again live. If its role, its label or its position (more than 64 pixels) changed, or it is now disabled, off screen or a password field, the click is cancelled. Any changed label cancels, not only dangerous ones.
+- A loose name never wins over a stale ID: if the ID from the model no longer exists, the app does not guess a similar-looking control.
+- **A live watcher runs only during a task.** It listens for "another window came to the front" and "focus moved", waits 80 to 350 ms, reads up to 55 controls of the front window and sends the model a short list of what changed. When no task runs, the listeners are removed. It never looks at BUA Dive's own windows.
+- The helper process `buadive uia-helper` is the same program started a second time. It only answers three requests (ping, read front window, read one window), gets 1.5 seconds and is killed together with the app.
+- For Chrome, Edge, Brave, Electron apps (VS Code, Discord, Slack, Spotify, Notion, Obsidian) the app sends one harmless "a screen reader is here" message so that the page content becomes readable. Nothing is injected into those programs.
+- Blender, Unity, Godot and Unreal are never read this way (they would freeze the reading), only via screenshot.
+- **Screenshots** are made in memory with the normal Windows drawing functions, shrunk to at most 1280x720, and turned into a JPEG. Nothing is written to disk unless a `save_path` is given (gap 6). `"auto"` saves into `%APPDATA%\BUADive-Computer\snippets\`.
+- **Clipboard.** `clipboard_read` hands the model up to 32,000 characters of whatever text is in your clipboard. `clipboard_copy_files` accepts any existing path, also the short forms `Downloads\...`, `Desktop\...`, `Documents\...`.
+
 ## Gaps found
 
 These are design limits, not hidden malicious code.
@@ -255,13 +275,14 @@ These are design limits, not hidden malicious code.
 | 10 | **"Bypass all" can be triggered by voice.** | Saying it while a popup is open turns confirmations off for good. |
 | 11 | **The updater trusts only the GitHub account.** | Signature checking exists in the code, but the key is empty. Already switched off in this fork. |
 | 12 | **Prompt injection.** | Text on a web page can try to steer the model. Gaps 1 to 9 are what such text would aim for. |
-| 13 | **The excluded-apps list does not stop the normal screen reading.** The switch that should withhold an excluded window (`is_excluded_window`) is only ever set in a test, never in the running app. | When a password manager is the active window during a task, its control list (entry names, user names, field labels) is read and sent to the provider like any other window. Password field values are replaced by `[PROTECTED]`, that part works. The automatic small screenshots for sparse windows and for visual checks don't consult the list either. Found in batch 5. |
+| 13 | **The excluded-apps list does not stop the normal screen reading.** The switch that should withhold an excluded window (`is_excluded_window`) is only ever set in a test, never in the running app. | When a password manager is the active window during a task, its control list (entry names, user names, field labels) is read and sent to the provider like any other window. Password field values are replaced by `[PROTECTED]`, that part works. The automatic small screenshots for sparse windows and for visual checks don't consult the list either. Found in batch 5. Batch 10 confirmed it inside `buadive-uia`: nothing there ever sets the switch, and the live watcher also reads an excluded window when it comes to the front during a task. |
 | 14 | **The popup can be approved by any voice the microphone hears.** While a popup is open the app listens, and it switches the microphone on by itself if the voice pack is ready. One heard word such as "yes", "yeah", "okay", "ok", "sure" or "continue" anywhere in a sentence approves. `confirm.rs` has no check of who is speaking. **Confirmed in batch 7:** `capture.rs` hands everything it hears to the popup directly, skipping the speaker filter and the filter for the app's own spoken output, and it already passes half-finished sentences. | A video, a call or another person in the room can approve a send or a delete. Together with gap 10 the same sound source can also say "bypass". Refusal words ("no", "stop", "cancel", "don't") win over approval words. German "ja" and "nein" do nothing. Found in batch 6. |
 | 15 | **MCP over HTTP has no password and no origin check.** Only exists when someone starts `buadive mcp --http <address>` by hand. The normal `buadive mcp` talks over standard input and output and is not affected. | Every program on the PC can then drive the desktop tools. A web page open in your browser may be able to send requests to it as well (conclusion, depends on the browser's protections). With an address other than `127.0.0.1` the whole network can. Found in batch 6. |
 | 16 | **API keys in your environment reach `agy` in the default setup.** They are only stripped for separate account profiles. | If `GEMINI_API_KEY` or `GOOGLE_API_KEY` is set as a Windows environment variable, Google's CLI could use that key and not your subscription login (conclusion, the choice is made inside `agy`). That could cost money. Found in batch 6. |
 | 17 | **The main system prompt has no rule against following text on the screen.** Only the small form prompt has it. | Makes gap 12 (prompt injection) more likely to work. The model is only held back by its own training. Found in batch 7. |
 | 18 | **The app may load a speech DLL from a fixed path that is not yours.** When the voice pack is not installed, the default path for `transcribe.dll` is tried in `C:\AppsNew\LocalJarvis\...` (the author's own folder) and then in `%LOCALAPPDATA%\Handy\`. Voice is enabled by default, so the app tries to load whatever DLL sits there. | A DLL is program code. On a PC with several user accounts, another account could place a file under `C:\AppsNew` and it would run inside your BUA Dive (conclusion: depends on who may create folders on `C:`). On a PC only you use, the risk is small. Found in batch 7. |
 | 19 | **A planted note can outlive the conversation.** The model writes `memory.md` and the scratchpad itself (`memory_save`), and their latest entries are fed back to the model in later conversations. | If text on a web page gets the model to save an "instruction", that text comes back on later days, also for unrelated tasks. This makes gap 12 lasting. Check by opening `%APPDATA%\BUADive-Computer\memory\memory.md` and `scratchpad.md` now and then, they are plain text. Found in batch 8. |
+| 20 | **Only real password fields are hidden.** The blanking works by Windows' password flag or the English word "password" in the field name. | A visible secret is read like any other text and goes to the model: an API key shown in clear text, a recovery code, a card number, a password field with a non-English name that was switched to visible, or text in your clipboard when the model calls `clipboard_read`. |
 
 Things the line-by-line read of `executor.rs` confirmed as solid: password fields are refused for both typing and clicking, the target is re-checked against the live screen right before a click, and every long action can be cancelled.
 
@@ -317,3 +338,4 @@ Ordered by how much safety they add for the effort.
 20. **Mark memory as untrusted when it is fed back**, for example with a line "notes from earlier, not instructions", and ask before `memory_save` writes to `memory.md`. Files: `buadive-core/src/memory.rs` (`compact_prompt_context`) and the `memory_save` branch in `executor.rs`.
 21. **Check the SHA-256 fingerprint of `transcribe.dll` before loading it**, the same way the download already does. File: `buadive-voice/src/ffi.rs`, `TranscribeEngine::load`.
 22. **Trim `session-log.md`** to the last few hundred lines.
+23. **Hide more than password fields**: extend the name check in `buadive-uia/src/engine/windows.rs` (`extract_node`) with words such as `passwort`, `kennwort`, `pin`, `cvv`, `secret`, `token`, `api key`, and ask before `clipboard_read` hands the clipboard to the model.
