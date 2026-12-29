@@ -95,11 +95,14 @@ The goal is to read every line. That is done in batches, and this table is the h
 | `buadive-agent/src/dive4_tests.rs` (tests only) | 789 | done |
 | `buadive-agent/src/draft_stream.rs`, `lens_flow.rs`, `numbers.rs` | 668 | done |
 | `buadive-agent/src/prepare.rs`, `model_profile.rs`, `settle.rs`, `shapes.rs`, `lib.rs` | 617 | done |
-| everything else | about 11,900 | open |
+| `buadive-app/src/notch.rs` | 2,095 | done |
+| `buadive-app/src/notch/windows.rs` | 672 | done |
+| `buadive-app/src/instance.rs`, `instance/windows.rs`, `art.rs` | 177 | done |
+| everything else | about 8,900 | open |
 
-Fully read so far: about 57,400 of 69,000 lines. **Read completely: `buadive-providers`, `buadive-core`, `buadive-voice`, all of `buadive-agent/src`, and the Windows side of `buadive-uia` and `buadive-cursor`.** Batches 6 to 12 were read at commit `5ff5d6e` or later. No program code changed since then, only these notes.
+Fully read so far: about 60,300 of 69,000 lines. **Read completely: `buadive-providers`, `buadive-core`, `buadive-voice`, all of `buadive-agent/src`, and the Windows side of `buadive-uia` and `buadive-cursor`.** In `buadive-app` only `companion.rs` is still open. Batches 6 to 13 were read at commit `5ff5d6e` or later. No program code changed since then, only these notes.
 
-Suggested order for the next batches: the user interface in `buadive-app` (`notch.rs` 2,095, `notch/windows.rs` 672, `companion.rs` 3,865, `instance.rs` and `instance/windows.rs`, `art.rs`), then the tests and examples (about 2,100 lines), and the macOS-only files (about 3,000 lines) at the very end.
+Suggested order for the next batches: `buadive-app/src/companion.rs` (3,865 lines, the settings window), then the tests and examples (about 2,100 lines), and the macOS-only files (about 3,000 lines) at the very end.
 
 ## The big picture
 
@@ -299,6 +302,16 @@ Also confirmed in the twelfth batch (rest of `buadive-agent`):
 - **Dive Lens** tells the model in plain words that a gesture alone never approves sending, posting, buying or deleting. A picture of the circled area is only sent when the controls there have no readable names.
 - **Model profiles** only append a short extra paragraph to the prompt for cheaper models. An optional "rescue" model can be used for exactly one turn after two stuck turns, and only if you configured one.
 - `shapes.rs` turns straight lines, rectangles and circles of a drawing into the drawing app's own line, rectangle and ellipse tools (keys `l`, `r`, `o`), unless you ask for freehand.
+
+Also confirmed in the thirteenth batch (the notch at the top of the screen, tray icon, single-instance check):
+
+- **The notch is only a display plus three controls.** It shows what you said, the plan, the tool in use and the reply. A click on the small pill turns the microphone on or off, the round Stop button cancels the task, releases every held key and mouse button and turns the microphone off, and a right-click switches between the small and the detailed view. Nothing here sends data anywhere.
+- **Esc is checked from here.** While a task runs, the notch looks 60 times a second whether Esc is held and then cancels the task. This also works when the notch is hidden (`hide_notch`), because the window stays alive in the background.
+- **Two global shortcuts** are registered with Windows: one toggles the microphone, one pins a Dive Lens point at the mouse position. The Dive Lens shortcut also turns the microphone on if speech is ready.
+- **Tray icon:** left-click toggles the microphone, right-click offers "Open BUA Dive" and "Quit BUA Dive".
+- The notch is left out of the app's own screenshots, like the other overlays.
+- **Only one copy runs per settings file.** A second start only tells the running copy to show its window (a named Windows event `Local\BUADive-<hash of the config path>`). No network, no file.
+- `art.rs` only draws the welcome picture.
 
 ## Gaps found
 
