@@ -98,11 +98,12 @@ The goal is to read every line. That is done in batches, and this table is the h
 | `buadive-app/src/notch.rs` | 2,095 | done |
 | `buadive-app/src/notch/windows.rs` | 672 | done |
 | `buadive-app/src/instance.rs`, `instance/windows.rs`, `art.rs` | 177 | done |
-| everything else | about 8,900 | open |
+| `buadive-app/src/companion.rs` | 3,865 | done |
+| everything else (tests, examples, macOS-only files) | about 5,050 | open |
 
-Fully read so far: about 60,300 of 69,000 lines. **Read completely: `buadive-providers`, `buadive-core`, `buadive-voice`, all of `buadive-agent/src`, and the Windows side of `buadive-uia` and `buadive-cursor`.** In `buadive-app` only `companion.rs` is still open. Batches 6 to 13 were read at commit `5ff5d6e` or later. No program code changed since then, only these notes.
+Fully read so far: about 64,200 of 69,000 lines. **Every file that is built into the Windows app is now read.** What is left are test files, two example programs and the macOS-only files, none of which run on your PC. Batches 6 to 14 were read at commit `5ff5d6e` or later. No program code changed since then, only these notes.
 
-Suggested order for the next batches: `buadive-app/src/companion.rs` (3,865 lines, the settings window), then the tests and examples (about 2,100 lines), and the macOS-only files (about 3,000 lines) at the very end.
+Suggested order for the last batches: the tests and examples (`buadive-agent/tests/`, `buadive-agent/examples/`, `buadive-app/tests/`, `buadive-providers/tests/`, about 2,100 lines), then the macOS-only files (`engine/macos.rs`, `input/macos.rs`, `notch/macos.rs`, `screenshot/macos.rs`, `panel/macos.rs` and the small ones, about 2,950 lines).
 
 ## The big picture
 
@@ -313,6 +314,18 @@ Also confirmed in the thirteenth batch (the notch at the top of the screen, tray
 - **Only one copy runs per settings file.** A second start only tells the running copy to show its window (a named Windows event `Local\BUADive-<hash of the config path>`). No network, no file.
 - `art.rs` only draws the welcome picture.
 
+Also confirmed in the fourteenth batch (`companion.rs`, the main window with Timeline and Settings):
+
+- **The window only shows and changes things you can see.** It has the timeline of runs, the text box for typed commands, and the Settings pages Model, Voice, Controls, Providers and Updates. Every switch writes to `config.json` and nothing else.
+- **"Bypass action permissions" is one click.** The switch in Settings, Controls turns the confirmation popup off for good, without a second question. It is the same setting as "Bypass all" in the popup.
+- **Typed commands start after three words too** ("Live typing", on by default), the same way spoken ones do. Pressing Enter sends the final sentence.
+- **API key fields are masked on screen** and saved to `config.json` when you leave the field. The "Test API" button sends one small request to the address in the "Base URL" field. Presets exist for OpenAI, OpenRouter and two local addresses (Ollama, LM Studio).
+- **Background jobs the window starts:** an update check on GitHub at start and every 6 hours; one check of which provider programs are installed at start; and, **while Antigravity is the selected provider and no task runs, `agy login --status` every 15 seconds**, to notice a sign-in or sign-out. That command only prints whether you are signed in and your account e-mail, which is shown in Settings and stored nowhere.
+- "Copy" and "JSON" put the selected run into the clipboard, only when you click them. "Clear" wipes memory, scratchpad, session log and recent tabs.
+- "Start with Windows" calls the Run-key code from batch 8. "Install" buttons call the `winget` code from batch 8.
+- The Tests page exists in the code but is hidden from the navigation.
+- The file `welcome-v1` next to `config.json` only remembers that the welcome screens were shown.
+
 ## Gaps found
 
 These are design limits, not hidden malicious code.
@@ -347,6 +360,7 @@ Things the line-by-line read of `executor.rs` confirmed as solid: password field
 All under your user profile:
 
 - `%APPDATA%\BUADive-Computer\config.json`: settings, and API keys if you ever enter any. Plain text.
+- `%APPDATA%\BUADive-Computer\welcome-v1`: an empty marker that the welcome screens were shown.
 - `%APPDATA%\BUADive-Computer\memory\`: the agent's own notes as markdown files (`memory.md`, `scratchpad.md`, `session-log.md`, `notes\`), plus `recent-tabs.json`.
 - `%APPDATA%\BUADive-Computer\app-notes.json`: your own per-app notes, if you use that feature.
 - `%APPDATA%\BUADive-Computer\voice-profile.json`: the voice fingerprint, only if you ever enrol one.
@@ -396,3 +410,5 @@ Ordered by how much safety they add for the effort.
 22. **Trim `session-log.md`** to the last few hundred lines.
 23. **Hide more than password fields**: extend the name check in `buadive-uia/src/engine/windows.rs` (`extract_node`) with words such as `passwort`, `kennwort`, `pin`, `cvv`, `secret`, `token`, `api key`, and ask before `clipboard_read` hands the clipboard to the model.
 24. **Remove the foreign `onnxruntime.dll` paths** in `buadive-voice/src/silero.rs` (`find_onnxruntime_dll`), so only the file next to the model in the app's own voice folder is loaded. The leftover fallback `C:\Users\alish\AppData\Local` (the original author's user name) can go too.
+25. **Ask once before "Bypass action permissions" is switched on**, and consider switching it back off at every start. File: `buadive-app/src/companion.rs` (`sw-confirm-dlg`).
+26. **Slow down the sign-in check**: `agy login --status` every 15 seconds is more than needed. Once a minute, or only while the Settings window is open, is enough. File: `buadive-app/src/companion.rs`, `run_rune_companion`.
