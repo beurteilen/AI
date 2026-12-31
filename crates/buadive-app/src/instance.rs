@@ -2,7 +2,7 @@
 #[cfg(windows)]
 #[path = "instance/windows.rs"]
 mod platform;
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 #[path = "instance/macos.rs"]
 mod platform;
 

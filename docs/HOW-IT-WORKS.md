@@ -264,3 +264,25 @@ Ordered by how much safety they add for the effort.
 17. **Add the "screen text is data, not instructions" rule to the main system prompt** in `buadive-agent/src/prompt.rs`. One sentence.
 18. **Remove the fixed `C:\AppsNew\LocalJarvis` and `Handy` paths** from `default_voice_paths` in `buadive-core/src/config.rs`, so only the app's own voice folder is used.
 19. **Give `buadive run` a confirmation step**, for example a yes/no question in the terminal, so command-line tasks are not unguarded.
+
+## Update of 2026-12-31 (upstream 41921ba, version 5)
+
+Merged 504 upstream commits (221 files, +56,626 lines). Review notes:
+
+- **Read line by line:** changes in consent.rs, updates.rs, prompt.rs, plan_guard.rs, apps.rs, stream_parser.rs (program part), install.rs (downloads and checks), mcp.rs (access rules), about half of executor.rs and harness.rs, plus trace_engine.rs, dependencies.rs, connect.rs, credentials.rs, acp.rs, main.rs.
+- **Only searched** (network, file, process, registry, key handling): everything else, including interface, language files, voice and local model code. Linux, macOS and training code is not part of the Windows build.
+
+Upstream closed these earlier gaps: German button labels (gap 2), confirmation before opening executables (gap 3), before reading sensitive files (gap 4), and non-web link schemes are now refused (gap 9, first half). Unknown tools now need confirmation by default.
+
+Fork fixes in this build (four):
+
+1. Updater disabled (`UPDATES_DISABLED` in updates.rs), as before.
+2. `open_app` refuses launch arguments (executor.rs), as before. The `args` hint is also removed from the new short prompt.
+3. **New:** early streamed steps respect the confirmation rules on Windows too (harness.rs). Upstream checked `approval_label` on the streaming path only in the Linux build.
+4. **New:** `open_app` asks before launching a file path or link scheme (consent.rs).
+
+Still open: gap 6 (screenshot `save_path`), gap 7 (window close without confirmation, except multi-tab browsers), gap 12 (prompt injection), gap 13 (excluded apps). New weakness: the "do not click" and draft-hold guards match English phrases only.
+
+New things that stay off unless switched on: local models (Ultra-fast), own API keys, MCP server for other tools, Trace Engine, TypeSafe (needs `TYPESAFE_API_KEY`). New on disk: recent task history is saved across restarts.
+
+Not compiled in the review environment. The first build on the laptop is the test.

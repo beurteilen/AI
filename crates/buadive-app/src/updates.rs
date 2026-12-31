@@ -437,7 +437,7 @@ pub fn finish() -> Result<()> {
     install(next, RESTART.load(Ordering::Acquire))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 fn install(next: Pending, restart: bool) -> Result<()> {
     let result = match package::installed_path() {
         Err(err) if restart => Err(err),
@@ -660,3 +660,13 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const SIG_ASSET: &str = "BUA-Dive-Linux-x86_64.sig";
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const SIG_ASSET: &str = "BUA-Dive-Linux-aarch64.sig";
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "aarch64", target_arch = "x86_64"))
+))]
+const SIG_ASSET: &str = "BUA-Dive-Linux-source-only.sig";

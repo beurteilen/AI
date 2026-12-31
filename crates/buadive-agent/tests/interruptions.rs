@@ -1,4 +1,4 @@
-//! Manual Windows integration test. Use a temporary APPDATA and a built BUADIVE_TEST_EXE.
+//! Manual desktop integration test. Use a temporary APPDATA and a built BUADIVE_TEST_EXE.
 //! Only the sandbox window is observed. The model endpoint runs on loopback.
 use buadive_agent::{AgentHarness, ToolExecutor};
 use buadive_core::{AppConfig, ProviderKind, SteerEvent, SteeringHub, TraceStore};
@@ -32,7 +32,13 @@ fn event(n: u64, goal: &str) -> SteerEvent {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Scenario {
+    Replan,
+    MissedCue,
     Nested,
+    #[cfg(target_os = "linux")]
+    Ignored,
+    #[cfg(target_os = "linux")]
+    LegacyMarker,
     Discard,
     Stop,
     Quota,
@@ -40,7 +46,7 @@ enum Scenario {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "Starts a temporary Windows sandbox and a scripted loopback provider"]
+#[ignore = "Starts a temporary desktop sandbox and a scripted loopback provider"]
 async fn resume_discard_and_stop_during_interruptions() {
     let root = std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap());
     assert!(
@@ -73,7 +79,13 @@ async fn resume_discard_and_stop_during_interruptions() {
     .await
     .unwrap();
     for scenario in [
+        Scenario::Replan,
+        Scenario::MissedCue,
         Scenario::Nested,
+        #[cfg(target_os = "linux")]
+        Scenario::Ignored,
+        #[cfg(target_os = "linux")]
+        Scenario::LegacyMarker,
         Scenario::Discard,
         Scenario::Stop,
         Scenario::Quota,
@@ -103,9 +115,12 @@ async fn exercise_interrupt(hwnd: isize, scenario: Scenario) {
 
     let server = async {
         let requests = match scenario {
+            Scenario::Replan => 4,
             Scenario::Nested => 5,
             Scenario::Discard => 3,
-            Scenario::Stop | Scenario::Malformed => 2,
+            #[cfg(target_os = "linux")]
+            Scenario::Ignored | Scenario::LegacyMarker => 3,
+            Scenario::Stop | Scenario::Malformed | Scenario::MissedCue => 2,
             Scenario::Quota => 1,
         };
         for n in 0..requests {
@@ -130,14 +145,34 @@ async fn exercise_interrupt(hwnd: isize, scenario: Scenario) {
                 .or_else(|| last_msg["content"][0]["text"].as_str())
                 .unwrap();
             let decision = match n {
+                0 if scenario == Scenario::MissedCue => json!({"steps":[
+                    {"tool":"wait","args":{"wait_for_exact":"Relay online","ms":150}},
+                    {"tool":"list_apps","args":{"query":"calculator"}}
+                ]}),
+                1 if scenario == Scenario::MissedCue => {
+                    assert!(prompt.contains("[UNMET CONDITION]"), "{prompt}");
+                    json!({"done":"First item checked"})
+                }
+                0..=2 if scenario == Scenario::Replan => json!({"steps":[{"tool":"inspect","args":{}}]}),
+                3 if scenario == Scenario::Replan => {
+                    assert!(prompt.contains("[REPLAN]"), "missing strategy change after idle observations");
+                    assert!(prompt.contains("Check the first item"));
+                    json!({"done":"First item checked"})
+                }
                 _ if scenario == Scenario::Quota => json!(
                     "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h13m56s."
                 ),
                 _ if scenario == Scenario::Malformed => json!("not a JSON response"),
                 0 => json!({"steps":[{"tool":"list_apps","args":{"query":"calculator"}},
                     {"tool":"wait","args":{"wait_for":"IMPOSSIBLE_TEST_MARKER","ms":30000}}]}),
+                #[cfg(target_os = "linux")]
+                1 if scenario == Scenario::Ignored => json!({"ignore": true}),
+                #[cfg(target_os = "linux")]
+                1 if scenario == Scenario::LegacyMarker => json!({"done":"IGNORE_SPEECH","quiet":true}),
                 1 => {
                     assert!(prompt.contains("USER GOAL: Check the second item"));
+                    assert!(prompt.contains("[SAME SESSION") && prompt.contains("Check the first item"),
+                        "lost original instruction during detour");
                     match scenario {
                         Scenario::Nested => hub.send(event(3, "Check the third item")),
                         Scenario::Discard => hub.send(event(3, "Scratch that")),
@@ -149,6 +184,8 @@ async fn exercise_interrupt(hwnd: isize, scenario: Scenario) {
                 }
                 2 if scenario == Scenario::Nested => {
                     assert!(prompt.contains("USER GOAL: Check the third item"));
+                    assert!(prompt.contains("Check the second item") && prompt.contains("Check the first item"),
+                        "nested detour lost earlier instructions");
                     json!({"steps":[{"tool":"done","args":{"summary":"Third item checked"}}]})
                 }
                 3 => {
@@ -182,7 +219,7 @@ async fn exercise_interrupt(hwnd: isize, scenario: Scenario) {
                 .write_all(response.as_bytes())
                 .await
                 .unwrap();
-            if n == 0 && !matches!(scenario, Scenario::Quota | Scenario::Malformed) {
+            if n == 0 && !matches!(scenario, Scenario::Replan | Scenario::MissedCue | Scenario::Quota | Scenario::Malformed) {
                 while let Ok((_, e)) = trace.recv().await {
                     if e.title == "Tool: wait" {
                         hub.send(event(2, "Check the second item"));
@@ -226,6 +263,24 @@ async fn exercise_interrupt(hwnd: isize, scenario: Scenario) {
     }
     assert!(result.success);
     assert_eq!(result.summary, "First item checked");
+    assert_eq!(result.task_record.as_ref().unwrap().goal, "Check the first item",
+        "detour replaced original task record");
+    #[cfg(target_os = "linux")]
+    if matches!(scenario, Scenario::Ignored | Scenario::LegacyMarker) {
+        assert!(!run.events.iter().any(|e| e.title == "Interruption completed"));
+        assert!(!result.history.iter().any(|turn| turn.summary.contains("IGNORE_SPEECH")));
+        assert_eq!(harness.status().output_text, "First item checked");
+    }
+    if scenario == Scenario::MissedCue {
+        assert!(run.events.iter().any(|e| e.title == "Tool: wait"));
+        assert!(!run.events.iter().any(|e| e.title.contains("list_apps")));
+        return;
+    }
+    if scenario == Scenario::Replan {
+        assert_eq!(run.events.iter().filter(|e| e.title == "Replanning unfinished request").count(), 1);
+        assert!(!run.events.iter().any(|e| e.title == "No progress"));
+        return;
+    }
     if scenario == Scenario::Discard {
         assert!(
             run.events

@@ -1,6 +1,6 @@
 # Dive 4 verification protocol
 
-This is the acceptance section of the [implementation plan](../DIVE4.md). Run the production decision tests first. Grade real measurements separately. Passing a synthetic replay cannot establish laptop latency.
+This is the Dive 4 acceptance verification protocol (shipped in v4.0.0; see [DIVE5.md](../DIVE5.md) for the active roadmap). Run the production decision tests first. Grade real measurements separately. Passing a synthetic replay cannot establish laptop latency.
 
 ## 1. Reproduce the baseline now
 

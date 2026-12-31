@@ -4,7 +4,7 @@ use anyhow::{anyhow, Context, Result};
 use buadive_core::{ProviderKind, ReasoningEffort};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -21,11 +21,61 @@ struct StandbySession {
     effort: ReasoningEffort,
 }
 
+const ANTIGRAVITY_AGENT: &str = r#"---
+name: buadive
+description: BUA Dive desktop assistant
+mainAgent: true
+subagent: false
+inheritCustomizations: false
+inheritMcp: false
+---
+
+# Instructions
+Follow the desktop assistant instructions provided by BUA Dive.
+"#;
+
+// A workspace agent opts out of prompt inheritance without redirecting the CLI's
+// OAuth store or the GEMINI_HOME selected by account_env. Keep it alive for
+// every session/new, including standby and compaction sessions.
+enum AcpWorkspace {
+    Default(PathBuf),
+    IsolatedAntigravity(tempfile::TempDir),
+}
+
+impl AcpWorkspace {
+    fn new(kind: &ProviderKind, isolated: bool) -> Result<Self> {
+        if isolated && matches!(kind, ProviderKind::Antigravity) {
+            let dir = tempfile::Builder::new().prefix("buadive-agy-").tempdir()?;
+            let agents = dir.path().join(".agents/agents");
+            std::fs::create_dir_all(&agents)?;
+            std::fs::write(agents.join("buadive.md"), ANTIGRAVITY_AGENT)?;
+            return Ok(Self::IsolatedAntigravity(dir));
+        }
+        let cwd = std::env::temp_dir().join("buadive-acp-cwd");
+        std::fs::create_dir_all(&cwd)?;
+        Ok(Self::Default(cwd))
+    }
+
+    fn path(&self) -> &Path {
+        match self {
+            Self::Default(cwd) => cwd,
+            Self::IsolatedAntigravity(dir) => dir.path(),
+        }
+    }
+
+    fn args(&self) -> &'static [&'static str] {
+        match self {
+            Self::Default(_) => &["acp"],
+            Self::IsolatedAntigravity(_) => &["acp", "--agent", "buadive"],
+        }
+    }
+}
+
 /// Persistent warm JSON-RPC 2.0 ACP client (e.g. `agy acp`, `opencode acp`, `cursor-agent acp`).
 /// Keeps the child process, auth, AND a pre-configured standby session warm for 0ms first-turn setup!
 pub struct WarmAcpClient {
     kind: ProviderKind,
-    cwd: PathBuf,
+    workspace: AcpWorkspace,
     stdin: Arc<Mutex<ChildStdin>>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
     session_streams: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<TurnDelta>>>>,
@@ -45,14 +95,20 @@ pub struct WarmAcpClient {
 
 impl WarmAcpClient {
     pub async fn connect(kind: ProviderKind, account: Option<uuid::Uuid>) -> Result<Self> {
+        Self::connect_with_isolation(kind, account, false).await
+    }
+
+    pub(crate) async fn connect_with_isolation(
+        kind: ProviderKind,
+        account: Option<uuid::Uuid>,
+        isolated: bool,
+    ) -> Result<Self> {
         let cmd_name = command_for_provider(&kind);
         let exe = resolve_executable(cmd_name)
             .ok_or_else(|| anyhow!("CLI '{}' not found in PATH", cmd_name))?;
-        let cwd = std::env::temp_dir().join("buadive-acp-cwd");
-        let _ = std::fs::create_dir_all(&cwd);
-
-        let mut cmd = spawn_cli_command(&exe, &["acp"]);
-        cmd.current_dir(&cwd)
+        let workspace = AcpWorkspace::new(&kind, isolated)?;
+        let mut cmd = spawn_cli_command(&exe, workspace.args());
+        cmd.current_dir(workspace.path())
             .env_clear()
             .envs(account_env(&kind, account)?)
             .stdin(Stdio::piped())
@@ -202,7 +258,7 @@ impl WarmAcpClient {
 
         let mut client = Self {
             kind: kind.clone(),
-            cwd,
+            workspace,
             stdin,
             pending,
             session_streams,
@@ -246,6 +302,10 @@ impl WarmAcpClient {
         }
 
         Ok(client)
+    }
+
+    pub(crate) fn is_isolated(&self) -> bool {
+        matches!(self.workspace, AcpWorkspace::IsolatedAntigravity(_))
     }
 
     pub async fn is_alive(&self) -> bool {
@@ -417,7 +477,7 @@ impl WarmAcpClient {
         update_active_state: bool,
     ) -> Result<(String, Value)> {
         let mut params = json!({
-            "cwd": self.cwd.to_string_lossy(),
+            "cwd": self.workspace.path().to_string_lossy(),
             "mcpServers": []
         });
         if matches!(self.kind, ProviderKind::Antigravity)
@@ -616,7 +676,9 @@ impl WarmAcpClient {
                         "sessionId": session_id,
                         "prompt": content_blocks
                     }),
-                    if req.effort == ReasoningEffort::Low && req.images.is_empty() {
+                    if matches!(req.effort, ReasoningEffort::None | ReasoningEffort::Low)
+                        && req.images.is_empty()
+                    {
                         Duration::from_secs(22)
                     } else {
                         Duration::from_secs(45)
@@ -691,13 +753,19 @@ impl WarmAcpClient {
         let base_family = strip_effort_suffix(model);
         let inferred_effort = infer_effort_from_model(model).unwrap_or(effort);
 
-        // Build candidate combined modelId when the caller passed a clean base model like "gemini-helium"
+        // Build candidate combined modelId when the caller passed a clean base model like "gemini-helium".
+        // Antigravity variants only exist for low/medium/high/xhigh, so None maps to -low for the model ID.
         let has_explicit_suffix = infer_effort_from_model(model).is_some();
+        let model_effort_str = if inferred_effort == ReasoningEffort::None {
+            "low"
+        } else {
+            inferred_effort.as_str()
+        };
         let combined_id = if !has_explicit_suffix
             && matches!(self.kind, ProviderKind::Antigravity)
             && !base_family.contains("orchestrator")
         {
-            format!("{}-{}", base_family, inferred_effort.as_str())
+            format!("{}-{}", base_family, model_effort_str)
         } else {
             model.to_string()
         };
@@ -794,24 +862,44 @@ impl WarmAcpClient {
                             .and_then(|c| c.as_str())
                             .unwrap_or("")
                             .to_string();
-                        Some((id.to_string(), cur))
+                        let values: Vec<String> = opt
+                            .get("options")
+                            .and_then(|v| v.as_array())
+                            .map(|opts| {
+                                opts.iter()
+                                    .filter_map(|o| o.get("value").and_then(|v| v.as_str()))
+                                    .map(|s| s.to_string())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        Some((id.to_string(), cur, values))
                     } else {
                         None
                     }
                 })
             });
-        let (effort_id, current_effort_val, should_set_effort) = match effort_opt {
-            Some((id, cur)) => (id, cur, true),
+        let (effort_id, current_effort_val, effort_values, should_set_effort) = match effort_opt {
+            Some((id, cur, vals)) => (id, cur, vals, true),
             None => (
                 "thought_level".to_string(),
                 String::new(),
+                Vec::new(),
                 !matches!(self.kind, ProviderKind::OpenCode),
             ),
+        };
+        let target_effort_val = if inferred_effort == ReasoningEffort::None {
+            effort_values
+                .iter()
+                .find(|v| matches!(v.to_ascii_lowercase().as_str(), "none" | "off" | "minimal"))
+                .map(|s| s.as_str())
+                .unwrap_or("low")
+        } else {
+            inferred_effort.as_str()
         };
 
         if should_set_effort
             && !base_family.contains("orchestrator")
-            && !current_effort_val.eq_ignore_ascii_case(inferred_effort.as_str())
+            && !current_effort_val.eq_ignore_ascii_case(target_effort_val)
         {
             let _ = self
                 .request(
@@ -819,7 +907,7 @@ impl WarmAcpClient {
                     json!({
                         "sessionId": session_id,
                         "configId": effort_id,
-                        "value": inferred_effort.as_str()
+                        "value": target_effort_val
                     }),
                     Duration::from_secs(5),
                 )
@@ -876,4 +964,29 @@ fn infer_effort_from_model(model: &str) -> Option<ReasoningEffort> {
     } else {
         None
     }
+}
+
+#[cfg(test)]
+#[test]
+fn isolation_uses_a_private_workspace_agent_only_for_antigravity() -> Result<()> {
+    let default = AcpWorkspace::new(&ProviderKind::Antigravity, false)?;
+    assert_eq!(default.args(), ["acp"]);
+    for kind in [ProviderKind::Cursor, ProviderKind::Kiro, ProviderKind::OpenCode] {
+        assert_eq!(AcpWorkspace::new(&kind, true)?.args(), ["acp"]);
+    }
+    let workspace = AcpWorkspace::new(&ProviderKind::Antigravity, true)?;
+    assert_eq!(workspace.args(), ["acp", "--agent", "buadive"]);
+    let path = workspace.path().join(".agents/agents/buadive.md");
+    let agent = std::fs::read_to_string(&path)?;
+    for line in [
+        "name: buadive",
+        "mainAgent: true",
+        "inheritCustomizations: false",
+        "inheritMcp: false",
+    ] {
+        assert!(agent.lines().any(|l| l == line), "missing {line}");
+    }
+    drop(workspace);
+    assert!(!path.exists());
+    Ok(())
 }

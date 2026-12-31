@@ -4,13 +4,13 @@
 
 # BUA Dive
 
-**A Ultra Fast Computer Use Agent For Windows and macOS, built in RUST.**
+**A Ultra Fast Computer Use Agent for Windows, macOS and Linux, built in Rust.**
 
 **Completely free to use with your existing subscriptions.** BUA Dive adds no subscription fee or per-task charge.
 
 Speak while it works. Change your mind mid-task. See every move.
 
-[Windows](#install-on-windows-x64) · [macOS](#install-on-macos) · [Model Guide](MODELS.md) · [How it works](#how-it-works) · [Build from source](#developer-quick-start) · [Benchmarks](#benchmarks) · [Dive 4 Roadmap](DIVE4.md)
+[Windows](#install-on-windows-x64) · [macOS](#install-on-macos) · [Linux](#install-on-linux) · [Model Guide](MODELS.md) · [How it works](#how-it-works) · [Build from source](#developer-quick-start) · [Benchmarks](#benchmarks) · [Dive 5 Roadmap](DIVE5.md)
 
 <img src="assets/bua-dive-demo.gif" width="880" alt="BUA Dive performing desktop tasks in real time with Gemini Pro Helium Low">
 
@@ -30,19 +30,53 @@ Already signed in to a supported CLI? Choose it under **Settings → Providers**
 
 Your provider’s model access, quotas and charges still apply. If you choose an OpenAI, Anthropic or Gemini API key instead, your provider bills that usage separately. Speech recognition and local desktop shortcuts run on your PC.
 
+### Codex Fast mode
+
+With ChatGPT / Codex selected, turn on **Codex Fast mode** in the model settings, or pass `--fast` to a single task.
+
+```sh
+buadive run --provider codex --fast "Open Calculator and compute 12 + 34"
+```
+
+This requests priority processing for supported Codex models and can use more credits. It keeps the selected model and reasoning effort. With the switch off, BUA Dive inherits the Codex CLI's own speed setting. The flag also works with `test-suite`. Neither option edits your global Codex configuration. See [Codex speed and availability](https://developers.openai.com/codex/speed/).
+
+**Codex Ultrafast (optional)** can use more credits. To prefer it for Codex Fast turns, set `BUADIVE_CODEX_ULTRAFAST=1` when launching BUA Dive. For example, in a POSIX shell:
+
+```sh
+BUADIVE_CODEX_ULTRAFAST=1 buadive run --provider codex --fast "Open Calculator and compute 12 + 34"
+```
+
+This applies to all Codex Fast turns in that process, including readiness checks. BUA Dive requests `ultrafast` for one turn only if the current account's Codex app-server lists it for the selected model. Otherwise, including on older CLIs or the `codex exec` fallback, Fast still requests priority. CLI isolation still requires app-server. With Fast off, the variable has no effect. BUA Dive's **Ultra-fast mode** preset alone does not opt you into Codex Ultrafast.
+
 ### Add or switch accounts
 
 Open **Settings → Providers → + Add provider**. Choose Codex, Claude or Antigravity, name the account, then choose **Sign in**. The vendor CLI opens its own login window. Select **Default** to return to the login you already use on this PC. Each named account has a separate CLI directory, model and reasoning effort.
 
-For an API connection, choose **OpenAI compatible**, **Anthropic** or **Gemini**. Set the model ID, endpoint and key in **Model**, then choose **Test API**. API keys are saved in the local configuration file. Keep that file private.
+For an API connection, choose **OpenAI compatible**, **Anthropic** or **Gemini**. Set the model ID, endpoint and key in **Model**, then choose **Test API**. BUA Dive saves OpenAI-compatible, Anthropic, Gemini and Freebuff API keys in macOS Keychain, Windows Credential Manager or a Linux Secret Service keyring. Copying `config.json` to another computer does not transfer the keys.
+
+With an **OpenAI compatible** endpoint selected, **Refresh models** asks the endpoint for its live model list, so a Groq account, a local LM Studio server or Ollama shows exactly the models it serves instead of the OpenAI-hosted presets. Speech, embedding and moderation models are skipped, and a failed refresh keeps the preset list.
+
+If you used an earlier version, save your settings once to migrate existing keys. Until that save succeeds, the old file can still contain plaintext keys. If the credential store is unavailable, unlock it, restart BUA Dive and save again. Migration does not change older backups.
+
+To use models on your own computers through [Trace Engine](https://github.com/YourTraceApps/trace-engine), choose **OpenAI** in **Model**, then **Connect Trace**. BUA Dive shows a code. Approve the same code in Trace Engine, and the address, key and model `default` (the one chosen in Trace Engine) go into a separate account named Trace Engine. The agent sends screenshots, so choose a model that reads images.
+
+Free Gemini keys have small limits for each model, shown in [AI Studio](https://aistudio.google.com/rate-limit). Turn on **Free Gemini key** in **Model** to save requests. BUA Dive then waits for the end of your sentence before asking the model and runs local commands without the readiness check described below. When Flash-Lite, Helium or 3.8 Flash is at its limit, busy or silent, another free model takes the turn. With Flash-Lite selected, Helium draws and plans long or difficult tasks.
 
 **Sign out** asks for confirmation. Signing out of **Default** affects other apps using that same CLI login. **Remove** forgets a named connection in BUA Dive and leaves its local CLI files in place. Sign out first if you want to disconnect the login.
+
+If OpenCode sign-in exits with code 1, open a terminal and run `opencode auth login`. Choose an integration and complete its prompts, then select **Refresh models** in BUA Dive. If the picker stalls and `opencode auth login --help` lists `--standalone`, try `opencode auth login --standalone` to bypass the background service. The app selects this mode automatically when available. If private login exits with code 1, click **Sign in** again to try the normal service.
+
+For a local OpenCode model, configure the backend in OpenCode first and check that `opencode models` lists its provider/model ID. Select OpenCode in BUA Dive, refresh models and select that ID. Local backends that require no credentials can skip the integration picker.
+
+For Antigravity, check the default account with `agy login --status`. If the browser does not open, use `agy login --no-browser` in your terminal. Keep the returned code in that terminal. Additional BUA Dive account profiles have separate sign-ins.
+
+For 1Endpoint, choose the OpenAI-compatible provider, select **1Endpoint**, enter the API key and select a model offered by the account. The [gateway](https://1endpoint.dev/) uses `https://1endpoint.dev/api/v1`.
 
 ## Check your connection
 
 Settings shows the email reported by Antigravity for the selected account. After switching accounts, allow a few seconds for the CLI to confirm the change. The notch shows a short plan while a task runs. The timeline keeps the plan with the actions it led to.
 
-If the model is slow, the notch reports the wait after six seconds. A connection error, an authentication failure and a quota limit have separate messages. Choose an available model in Settings before retrying.
+If the model is slow, the notch reports the wait after six seconds. A connection error, an authentication failure and a quota limit have separate messages. Interrupted planning requests can retry up to three times per run, after 1, 2 and 4 seconds. A turn that already dispatched an action won't automatically replay it. For authentication or quota errors, check your account or choose an available model.
 
 ## How it works
 
@@ -58,6 +92,14 @@ BUA Dive saves time by deciding which work Windows can do locally and which deci
 ### Three words at a time
 
 The [voice steerer](crates/buadive-voice/src/steerer.rs) listens for partial transcripts from local speech recognition. Roughly every three words, it sends the **sentence so far** into the active run. It holds incomplete lead-ins like “Can you open” for a destination. Silence flushes the last few words. A clear local command can interrupt a pending first model turn.
+
+### Ask about something under your pointer
+
+Open **Settings → Voice → Voice and pointer**. Point at a button, label or warning and ask **“What does this mean?”** The app uses the physical mouse position when the question arrives. The selected provider can receive the coordinates, control label and help text. You can turn **Use my pointer for questions** off. If the control has no accessible label, include its name or describe the area.
+
+- **Wake with “Hey Dive”** is off by default. Install speech recognition first. Say **“Hey Dive”** to start normal listening, or **“Hey Dive, what does this mean?”** in one breath. Wait for the first pause so the app can verify the wake phrase. Use the shortcut again or say **“stop listening”** to return to standby. Standby keeps the mic and local recognizer running. Turn wake off to end standby.
+- **Read replies aloud** is off by default. On Windows x64, choose **Install and enable** for the local English Piper Lessac voice and runtime (86 MB download). During playback, speech recognition uses the mic for local controls even when wake is off. Say **“quiet”** or **“shush”**, or click the stop button next to **Reading aloud**. This leaves the answer visible. If your speakers drown out your voice, try headphones.
+- **Read at your own pace.** The notch stays open for the reply. Use **Previous** and **Next** on long answers. Click **Hide**, type **“hide the output”**, or say **“done reading”** while listening or in wake standby. This dismisses only the current answer.
 
 ### Interrupt a task and come back to it
 
@@ -79,6 +121,19 @@ Gemini Helium (Low) is the primary tuning target. Response times vary by account
 The design keeps the model’s job small. It chooses a target and a sequence of tools. Rust handles coordinate resolution, input pacing, wait conditions, existing-tab switching, and change detection.
 
 The [provider layer](crates/buadive-providers/src) keeps persistent warm sessions running for Antigravity (`agy acp`), Codex (`codex app-server`), Claude Code (`claude -p --input-format stream-json --output-format stream-json`), OpenCode (`opencode acp`), Cursor, Kiro, and streaming HTTP/2 BYOK API clients.
+
+### Freebuff via the Codebuff SDK
+
+This optional provider requires **separate Codebuff API credits**. Freebuff limits its free allowance to [official clients](https://github.com/CodebuffAI/freebuff/pull/1611). BUA Dive does not use a Freebuff CLI login.
+
+1. Install Node.js 22 or newer and run this command in a shell or PowerShell.
+
+   ```sh
+   npm install --prefix "$HOME/.buadive/freebuff" --ignore-scripts --no-audit --no-fund @codebuff/sdk@0.10.7
+   ```
+
+2. Select **Freebuff (Codebuff SDK)** in model settings and enter a [Codebuff API key](https://www.codebuff.com/api-keys). **Test API** sends a short model request that may incur a charge.
+3. Start a task. Each turn sends the planner instructions, recent text history and current screenshots to Codebuff. The [SDK](https://github.com/CodebuffAI/freebuff/blob/main/sdk/README.md) runs in a separate Node process without project files or tools. BUA Dive waits for the complete reply before acting.
 
 ### Zero-stall background pre-compaction
 
@@ -105,10 +160,12 @@ Open the companion timeline to inspect the utterance, steering updates, UI snaps
 
 1. Download **BUA-Dive-Setup.exe** from [Releases](https://github.com/AliSharjeell/BUADive/releases) when available, or [build from source](#developer-quick-start). Quit any earlier instance first, from the tray icon if its window is closed.
 2. Open the installer. It copies the app to `%LOCALAPPDATA%\Programs\BUA Dive`, adds **BUA Dive** to Start and opens the welcome screen. The installed app runs without a Rust toolchain.
-3. Choose **Install voice** or continue with text. The default voice pack includes **Cohere Transcribe 2 Nano (Q4_K_M, 14 languages)** (with **Moonshine Medium**, **GigaAM v4** and **Qwen3-ASR** also selectable in **Settings → Voice**) and **Silero VAD** to detect when you start and stop speaking. The installer verifies SHA-256 hashes for models, transcribe.cpp and ONNX Runtime before installing them in `%LOCALAPPDATA%\BUADive-Computer\voice-0.6`.
+3. Choose **Install voice** or continue with text. The default voice pack includes **Cohere Transcribe 2 Nano (Q4_K_M, 14 languages)** (with **Moonshine Medium**, **GigaAM v4**, **Qwen3-ASR**, **Whisper Small (Urdu, Pakistan)**, **Whisper Medium (Bengali)** and **Parakeet Ultra** also selectable in **Settings → Voice**) and **Silero VAD** to detect when you start and stop speaking. The installer verifies SHA-256 hashes for models, transcribe.cpp and ONNX Runtime before installing them in `%LOCALAPPDATA%\BUADive-Computer\voice-0.6`.
 4. Choose one provider and sign in using its own interface. Onboarding offers Codex and Antigravity. **Settings → Providers** also offers Claude Code, OpenCode and setup guides for other tools. The install buttons use Windows Package Manager and accept its package and source agreements. Windows may ask to approve runtime dependencies. If WinGet is missing, install Microsoft App Installer when prompted, then retry. For direct API access, enter your key in **Model** and select a matching model. Keys are saved in the local configuration file.
 
 Speech recognition runs locally. Model-based commands send the transcript, relevant screen context and requested screenshots to the selected provider. Only use the app on content you are comfortable sharing. The installer is unsigned.
+
+If words lose their first letters, the audio driver may be removing them as noise. On Windows, turn on **Unfiltered microphone** in the voice settings to take the sound before the driver's effects when the driver allows it. That also skips its echo removal, so use headphones or turn it off if BUA Dive hears your speakers.
 
 ### Speak Russian
 
@@ -116,11 +173,25 @@ Open **Settings → Voice → Speech model** and pick **GigaAM (RU+EN)**. BUA Di
 
 ### Speak Indonesian
 
-Pick **Qwen3 (ID+EN)** in the same place. BUA Dive downloads [Qwen3-ASR 0.6B](https://huggingface.co/handy-computer/Qwen3-ASR-0.6B-gguf) (562 MiB, Apache-2.0) and checks its SHA-256 hash. It needs more CPU than the other models, so live text appears later on a slow PC. “Berhenti”, “Stop dulu”, “Hentikan” and “Batal” cancel the task without a model turn, and “Batalkan” drops the current task. Other Indonesian commands go to your provider in your original words.
+Pick **Qwen3-ASR (Chinese, Indonesian + English)** in the same place. BUA Dive downloads [Qwen3-ASR 0.6B](https://huggingface.co/handy-computer/Qwen3-ASR-0.6B-gguf) (562 MiB, Apache-2.0) and checks its SHA-256 hash. It needs more CPU than the other models, so live text appears later on a slow PC. “Berhenti”, “Stop dulu”, “Hentikan” and “Batal” cancel the task without a model turn, and “Batalkan” drops the current task. Other Indonesian commands go to your provider in your original words.
+
+### Speak Romanian
+
+Pick **Romanian + 24 European** under **Speech recognition** in the voice settings. BUA Dive downloads [Parakeet Ultra](https://huggingface.co/handy-computer/parakeet-ultra-gguf) by Moondream (463 MiB, CC-BY-4.0) and checks its SHA-256 hash. It detects the language itself, so you can switch between Romanian and English. Stop, scrolling, tab control and opening common apps also work in Romanian without a model turn, with or without diacritics: “Oprește”, “Derulează în jos”, “Închide tabul”, “Deschide calculatorul”. “Anulează” drops the current task. Buttons such as “Trimite”, “Șterge” and “Plătește” ask for confirmation, and you can answer “Da” or “Nu”. The model sometimes writes short Romanian words in another alphabet (“Стоп” for “Stop”). If you speak only Romanian and English, turn on **Romanian speech (Română)** below the model list to get Romanian letters. The provider receives your original words.
+
+### Speak French
+
+Pick **Cohere Transcribe 2 Nano** or **Romanian + 24 European** under **Speech recognition** in the voice settings. Both understand French. Stop, scrolling, tab control, volume, web searches and opening apps also work in French without a model turn, with or without accents: “Arrête”, “Descends”, “Ferme l’onglet”, “Monte le son”, “Ouvre la calculatrice”, “Cherche des recettes sur YouTube”. “Annule” drops the current task. Buttons such as “Envoyer”, “Supprimer” and “Payer” ask for confirmation, and you can answer “Oui” or “Non”. The provider receives your original words.
 
 ### Speak Arabic
 
+If short Vietnamese commands are transcribed in another language, select **Cohere Transcribe 2 Nano** in **Settings → Voice** and enable **Vietnamese speech (Tiếng Việt)**. This sets the input language to Vietnamese for local transcription. Turn it off for automatic language detection when switching languages. Other speech models ignore this setting.
+
 With the default **Cohere Transcribe 2 Nano** model, BUA Dive recognizes Arabic and mixed Arabic/English speech locally and renders shaped RTL Arabic in the Dynamic Notch and native overlays. Stop, scrolling, tab control, and opening common apps also work in Arabic without a model turn: “توقف”, “انزل لتحت”, “أغلق التبويب”, “افتح الحاسبة”. The provider receives your original words.
+
+### Speak Chinese
+
+Pick **Cohere Transcribe 2 Nano** or **Qwen3-ASR** under **Speech recognition** in the voice settings. Both understand Mandarin Chinese and mixed Chinese/English speech locally, and Simplified Chinese text renders with system CJK font fallback in the Dynamic Notch and overlays. Stop, scrolling, tab control, volume, web searches and opening common apps also work in Chinese without a model turn: “停止”, “往下滑”, “关闭标签页”, “调大音量”, “打开计算器”, “在YouTube搜索 Rust 教程”. “算了” drops the current task. Buttons such as “发送”, “删除” and “立即支付” ask for confirmation, and you can answer “允许” or “取消”. The provider receives your original words.
 
 ## Install on macOS
 
@@ -137,11 +208,25 @@ Voice commands leave out videos and other sound playing on the Mac. To leave out
 
 What differs on a Mac: the notch sits at the top of the main display, below the camera housing if there is one. Clicking the menu bar icon toggles the mic, and right-clicking it opens or quits the app. **Close to tray** is called **Close to menu bar**. Settings live in `~/Library/Application Support/BUADive-Computer`. A click that Accessibility can't perform moves the pointer and puts it back. Shortcuts are typed by key position on a US layout.
 
+## Install on Linux
+
+See the [Linux setup and desktop compatibility guide](docs/linux.md) for runtime packages, Wayland permissions, X11 setup and compositor shortcuts. After installing the dependencies, run `cargo build --release --locked -p buadive-app` and `./scripts/install-linux.sh` from the repository root. Start **BUA Dive** from the app launcher. On Wayland configure a **Stop** binding if your compositor reserves global shortcuts.
+
 ## Using BUA Dive
 
 - Press **Alt+Shift+Space** to toggle listening. Change it in **Settings → Controls** and click **Save**. Try `Ctrl+Shift+K`. If Windows rejects the shortcut, the current binding stays active. Right-click the tray icon to open or quit the app.
-- To keep the top notch off screen, turn on **Settings → Controls → Hide notch**. Shortcuts, the tray icon and **Esc** still work. Replies appear in the app's timeline.
+- On macOS, if the recorder misses a combination, type `Cmd+Shift+K` or `⌘⇧K` under **Settings → Controls → Microphone shortcut**. Press Enter or choose **Apply shortcut**. If macOS reserves that combination, choose another one.
+- On Windows, enable **Settings → Controls → Hold to talk** to mute the mic and finish your utterance when you release the shortcut. The task keeps running.
+- To leave browser tabs clear, turn on **Settings → Controls → Show notch at bottom**. Turn it off to restore the previous top style.
+- **Live typing** is off by default. Press Enter or Run to submit. Enable Live typing in Controls to send partial drafts as you type.
+- While the agent is working, say "After that, open Maps" or "Queue this: open Maps" to queue a separate task. The queue runs in order after success. Stop cancels the run.
+- **Show notch only during speech** hides the idle pill. **Desktop reply bubbles** shows up to four recent replies. Esc dismisses them, and the timeline retains full replies.
+- **Built with Indic-Transcribe-Flex from Bodhan AI / AI4Bharat.** Select the optional [Bengali Q8 model](https://huggingface.co/paribompally/indic-transcribe-flex-gguf) for native-script Bengali. The [Indic Open Model License](https://huggingface.co/paribompally/indic-transcribe-flex-gguf/blob/main/Bodhan_AI_Open_Model_License.md) applies to those weights.
+- For Turkish speech, select **Whisper Medium (Türkçe)**. Full Cohere 2 Q6 and Q8 are larger optional downloads. Keep Nano for lower memory usage.
+- To try **Filter other voices**, stop the microphone and choose **Record my voice** in Controls. Speak alone, pause, then enable the filter. It stores a local voice profile, waits for complete phrases, and can misidentify people. It cannot separate overlapping speakers or authenticate users. **Forget voice** removes the profile.
+- To keep the notch off screen, turn on **Settings → Controls → Hide notch**. Shortcuts, the tray icon and **Esc** still work. Replies appear in the app's timeline.
 - On a Mac, turn on **Settings → Controls → Answers on screen** to have replies written on a blank part of the screen as they arrive, instead of in the notch. It also works with the notch hidden. Actions you can see, such as opening a site, are not announced. **Esc** hides a reply. It needs Screen Recording access to find a blank area.
+- On a Mac, **Settings → Permissions** shows whether BUA Dive has the access it needs. If access is on in System Settings but missing here, it may belong to an older build. Press **Reset**, reopen BUA Dive and allow access again.
 - To keep BUA Dive running when you close its window, turn on **Settings → Controls → Close to tray**. Both settings are off by default.
 - Control BUA Dive by voice or by typing: “stop listening”, “hide the notch”, “show the notch” and “open BUA Dive”. Natural variations and combinations work too, such as “could you stop listening and hide the notch”, and so does Indonesian: “berhenti mendengarkan”, “sembunyikan notch”, “tampilkan notch”. These run without a model turn, and a running task continues. If you pause after “stop”, that word cancels the task. Your provider handles other wordings. After “stop listening”, use the shortcut to talk again.
 - Launching BUA Dive while it is already running shows the running window instead of starting a second copy.
@@ -204,7 +289,7 @@ On a Mac, `cargo build --locked --release --workspace` and `cargo test --locked 
 
 Run `.\scripts\package.ps1` from the repository root to create `target\release\BUA-Dive-Setup.exe`. Keep that filename when distributing it. Running `buadive.exe` directly starts the portable version.
 
-On a Mac, run `./scripts/package-mac.sh` to create `target/release/BUA-Dive-macOS-arm64.dmg` and the `.zip` that the updater downloads. Set `SIGN_IDENTITY` and `NOTARY_PROFILE` to sign and notarize it for distribution.
+On a Mac, run `./scripts/package-mac.sh` to create `target/release/BUA-Dive-macOS-arm64.dmg` and the `.zip` that the updater downloads. Set `SIGN_IDENTITY` and `NOTARY_PROFILE` to sign and notarize it for distribution. Without `SIGN_IDENTITY` the build is signed ad-hoc, and macOS can ignore permissions given to an earlier build.
 
 For a stable release, update the workspace version and lockfile, push to main, then run [Publish BUA Dive](https://github.com/AliSharjeell/BUADive/actions/workflows/windows-release.yml) from main. This manual workflow tests the workspace, builds the Windows installer and creates a GitHub release tagged with the executable version. [Publish BUA Dive for macOS](https://github.com/AliSharjeell/BUADive/actions/workflows/macos-release.yml) then builds the Mac app and adds it to that release, so a failed Mac build never blocks Windows. Run it by hand to retry. Pushing commits alone does not publish anything. The public updater needs a stable release with those exact asset names and GitHub's SHA-256 digest. A private repository or an empty release list shows “No public release yet”.
 
@@ -232,3 +317,11 @@ The following Windows 11 measurements predate 0.2.0 and used Antigravity with Ge
 | Live 3-Word Mid-Flight Steer (`"open youtube and"` → `"go to mrbeast"`) | `3` | `16.6 s` | Chromium UIA wake-up on `Dia.exe`, pivoted mid-flight to `@MrBeast/videos` |
 | Live Notepad Launch & Typing | `2` | `21.8 s` | Speculative 3-action batch (`open_app` + `wait` + `type_text`), verified via UIA event watcher |
 | Live `list_apps` + `list_files` + `480p` Screenshot | `2` | `24.1 s` | `list_apps` `0ms`, `list_files` `1ms`, `480p` `PrintWindow` `197ms` (`88 KB`), visually read by `Gemini Helium Low` |
+
+### Urdu speech recognition
+
+Select **Settings → Voice → Urdu (PK)** and install the model. The multilingual Whisper Small Q5 download is about 185 MiB, plus the speech runtime on a first install. It transcribes locally with the Urdu language tag so speech can appear in Urdu script, for example “آپ کا کیا حال ہے”. Recognition quality and latency depend on the recording and hardware.
+
+### Bengali speech recognition
+
+Select **Settings → Voice → Bengali (BD)** and install the model. BUA Dive downloads the Bengali.AI Whisper Medium Bengali fine-tune Q5_K_M from [omnixima/bengaliai-whisper-medium-gguf](https://huggingface.co/omnixima/bengaliai-whisper-medium-gguf) (about 555 MiB, Apache-2.0) and checks its SHA-256 hash. It transcribes locally with the Bengali language tag so speech appears in Bengali script, for example “আপনি কেমন আছেন”. The fine-tune writes no punctuation. Recognition quality and latency depend on the recording and hardware.

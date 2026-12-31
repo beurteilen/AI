@@ -146,9 +146,130 @@ pub fn window_pid(hwnd: isize) -> Option<i32> {
     find_window(hwnd).map(|w| w.pid)
 }
 
+const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
+
+unsafe extern "C" {
+    fn proc_pidpath(pid: i32, buffer: *mut std::ffi::c_void, buffersize: u32) -> i32;
+}
+
+/// Strict allowlist of macOS system UI HUD processes that legitimately appear over the
+/// observed app window (Screenshot/Record toolbar, Control Center, Menu Bar Extras,
+/// Notification Center, Spotlight).
+pub const SYSTEM_HUD_OWNERS: [&str; 5] = [
+    "screencaptureui",
+    "ControlCenter",
+    "SystemUIServer",
+    "NotificationCenter",
+    "Spotlight",
+];
+
+/// Returns `true` only for exact allowlisted macOS system UI HUD owner names.
+pub fn is_system_hud_owner(owner: &str) -> bool {
+    SYSTEM_HUD_OWNERS.contains(&owner)
+}
+
+/// Verifies a macOS system HUD owner using its SIP-protected executable path when available.
+///
+/// On non-English macOS locales, `kCGWindowOwnerName` is localized (e.g. `"控制中心"` for
+/// `ControlCenter`), so checking `exec_path` under `/System/Library/` (on the read-only Signed
+/// System Volume, excluding `/System/Volumes/Data/`) both works across all locales and prevents
+/// third-party apps from spoofing `kCGWindowOwnerName`.
+pub fn is_verified_system_hud_owner(owner: &str, exec_path: Option<&str>) -> bool {
+    if let Some(path) = exec_path.map(str::trim).filter(|p| !p.is_empty()) {
+        let p = std::path::Path::new(path);
+        let under_system_library = path.starts_with("/System/Library/")
+            && !p.components().any(|c| matches!(c, std::path::Component::ParentDir));
+        return under_system_library
+            && p.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(is_system_hud_owner);
+    }
+    is_system_hud_owner(owner)
+}
+
+fn process_exec_path(pid: i32) -> Option<String> {
+    if pid <= 0 {
+        return None;
+    }
+    let mut buf = [0u8; PROC_PIDPATHINFO_MAXSIZE];
+    let len = unsafe { proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if len <= 0 {
+        return None;
+    }
+    let end = (len as usize).min(buf.len());
+    let raw = &buf[..end];
+    let raw = raw.split(|&b| b == 0).next().unwrap_or(raw);
+    std::str::from_utf8(raw)
+        .ok()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+/// Topmost on-screen window hit at a global macOS screen coordinate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowHit {
+    pub id: isize,
+    pub pid: i32,
+    pub layer: i32,
+    pub owner: String,
+    pub exec_path: Option<String>,
+}
+
+impl WindowHit {
+    /// Returns `true` when this window belongs to a verified allowlisted macOS system HUD
+    /// overlay on a non-desktop layer (`layer >= 0`).
+    pub fn is_system_hud(&self) -> bool {
+        self.layer >= 0 && is_verified_system_hud_owner(&self.owner, self.exec_path.as_deref())
+    }
+}
+
+const POPUP_MENU_LAYER: i32 = 101;
+
+fn select_window_hit(
+    windows: &[ScreenWindow],
+    own_pid: i32,
+    x: i32,
+    y: i32,
+    resolve_exec: impl Fn(i32) -> Option<String>,
+) -> Option<WindowHit> {
+    for w in windows {
+        if w.pid == own_pid
+            || w.layer < 0
+            || !(w.rect.left..w.rect.right).contains(&x)
+            || !(w.rect.top..w.rect.bottom).contains(&y)
+        {
+            continue;
+        }
+        let app_or_popup = is_app_layer(w.layer) || w.layer == POPUP_MENU_LAYER;
+        let hit = WindowHit {
+            id: w.id,
+            pid: w.pid,
+            layer: w.layer,
+            owner: w.owner.clone(),
+            exec_path: resolve_exec(w.pid),
+        };
+        if app_or_popup || hit.is_system_hud() {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+/// Topmost app window, open popup menu, or verified macOS system HUD overlay at `(x, y)`,
+/// ignoring our own overlays and negative-layer desktop surfaces.
+pub fn window_hit_at(x: i32, y: i32) -> Option<WindowHit> {
+    let windows = on_screen();
+    select_window_hit(&windows, std::process::id() as i32, x, y, process_exec_path)
+}
+
+/// Returns `true` if `(x, y)` hits a verified allowlisted macOS system HUD overlay.
+pub fn is_system_hud_at(x: i32, y: i32) -> bool {
+    window_hit_at(x, y).is_some_and(|hit| hit.is_system_hud())
+}
+
 /// `(window, pid)` of the topmost app window or open menu at a point, ignoring our own overlays.
 pub fn window_at(x: i32, y: i32) -> Option<(isize, i32)> {
-    const POPUP_MENU_LAYER: i32 = 101;
     let own = std::process::id() as i32;
     on_screen()
         .into_iter()
@@ -952,5 +1073,152 @@ mod tests {
             let err = Backend::new().unwrap().snapshot(None, 50, false).unwrap_err();
             assert!(err.to_string().contains("Accessibility"));
         }
+    }
+
+    #[test]
+    fn system_hud_allowlist_is_exact_and_locale_safe() {
+        for owner in [
+            "screencaptureui",
+            "ControlCenter",
+            "SystemUIServer",
+            "NotificationCenter",
+            "Spotlight",
+        ] {
+            assert!(is_system_hud_owner(owner), "expected allowlisted owner: {owner}");
+            assert!(is_verified_system_hud_owner(owner, None), "owner-only fallback: {owner}");
+        }
+        for rejected in [
+            "",
+            "Google Chrome",
+            "Slack",
+            "Terminal",
+            "Finder",
+            "Dock",
+            "WindowManager",
+            "Window Server",
+            "controlcenter",
+            "screencaptureui ",
+        ] {
+            assert!(!is_system_hud_owner(rejected), "must reject: {rejected}");
+            assert!(!is_verified_system_hud_owner(rejected, None), "must reject: {rejected}");
+        }
+
+        // Localized kCGWindowOwnerName (e.g. Simplified Chinese macOS) resolves via /System/ path.
+        assert!(is_verified_system_hud_owner(
+            "控制中心",
+            Some("/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter"),
+        ));
+        assert!(is_verified_system_hud_owner(
+            "通知中心",
+            Some("/System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter"),
+        ));
+        assert!(is_verified_system_hud_owner(
+            "聚焦",
+            Some("/System/Library/CoreServices/Spotlight.app/Contents/MacOS/Spotlight"),
+        ));
+
+        // Spoofed third-party binaries, APFS Data-volume paths, or simulator runtimes outside
+        // `/System/Library/` must be rejected even if `kCGWindowOwnerName` matches a system HUD.
+        assert!(!is_verified_system_hud_owner(
+            "Spotlight",
+            Some("/Applications/Spotlight.app/Contents/MacOS/Spotlight"),
+        ));
+        assert!(!is_verified_system_hud_owner(
+            "Spotlight",
+            Some("/System/Volumes/Data/Applications/Evil.app/Contents/MacOS/Spotlight"),
+        ));
+        assert!(!is_verified_system_hud_owner(
+            "Spotlight",
+            Some("/System/Volumes/Data/private/tmp/Spotlight"),
+        ));
+        assert!(!is_verified_system_hud_owner(
+            "Spotlight",
+            Some("/Library/Developer/CoreSimulator/Volumes/iOS/Spotlight.app/Spotlight"),
+        ));
+        assert!(!is_verified_system_hud_owner(
+            "screencaptureui",
+            Some("/System/Library/../Volumes/Data/private/tmp/screencaptureui"),
+        ));
+        assert!(!is_verified_system_hud_owner(
+            "Dock",
+            Some("/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"),
+        ));
+    }
+
+    #[test]
+    fn select_window_hit_handles_hud_layers_skips_dock_and_widgets_and_keeps_third_party_blocks() {
+        let mk = |id, pid, layer, owner: &str, rect| ScreenWindow {
+            id,
+            pid,
+            layer,
+            owner: owner.into(),
+            title: String::new(),
+            rect,
+        };
+        let full = Rect { left: 0, top: 0, right: 1512, bottom: 982 };
+        let app_rect = Rect { left: 186, top: 77, right: 1326, bottom: 797 };
+        let hud_rect = Rect { left: 600, top: 500, right: 1000, bottom: 560 };
+        let menu_bar_cc = Rect { left: 1313, top: 0, right: 1355, bottom: 33 };
+        let slack_rect = Rect { left: 400, top: 200, right: 800, bottom: 600 };
+
+        let exec_of = |pid: i32| match pid {
+            629 => Some("/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter".into()),
+            626 => Some("/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock".into()),
+            728 => Some("/System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter".into()),
+            800 => Some("/System/Library/CoreServices/screencaptureui.app/Contents/MacOS/screencaptureui".into()),
+            900 => Some("/Applications/Slack.app/Contents/MacOS/Slack".into()),
+            901 => Some("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into()),
+            902 => Some("/Applications/Typeless.app/Contents/MacOS/Typeless".into()),
+            _ => None,
+        };
+
+        // 1. High-layer screencaptureui HUD over the observed app window is matched as SystemHud.
+        let stack = vec![
+            mk(1, 999, 1005, "BUA Dive", full),
+            mk(2, 800, 1003, "screencaptureui", hud_rect),
+            mk(3, 626, 20, "程序坞", full),
+            mk(4, 901, 0, "Google Chrome", app_rect),
+        ];
+        let hit = select_window_hit(&stack, 999, 910, 532, exec_of).unwrap();
+        assert_eq!(hit.id, 2);
+        assert!(hit.is_system_hud());
+
+        // 2. Outside the HUD, Dock (layer 20 full-screen) is skipped and Chrome underneath is hit.
+        let hit_app = select_window_hit(&stack, 999, 300, 300, exec_of).unwrap();
+        assert_eq!(hit_app.id, 4);
+        assert!(!hit_app.is_system_hud());
+
+        // 3. Localized ControlCenter at layer 25 is recognized as SystemHud.
+        let cc_stack = vec![
+            mk(10, 629, 25, "控制中心", menu_bar_cc),
+            mk(11, 626, 20, "程序坞", full),
+        ];
+        let hit_cc = select_window_hit(&cc_stack, 999, 1320, 16, exec_of).unwrap();
+        assert_eq!(hit_cc.id, 10);
+        assert!(hit_cc.is_system_hud());
+
+        // 4. Third-party overlapping app (Slack) is hit as NON-HUD, while 1x1 high-layer helper is skipped.
+        let third_party_stack = vec![
+            mk(20, 902, 1001, "Typeless", full),
+            mk(21, 900, 0, "Slack", slack_rect),
+            mk(22, 901, 0, "Google Chrome", app_rect),
+        ];
+        let hit_slack = select_window_hit(&third_party_stack, 999, 500, 400, exec_of).unwrap();
+        assert_eq!(hit_slack.id, 21);
+        assert!(!hit_slack.is_system_hud());
+
+        // 5. Negative-layer NotificationCenter desktop widget is excluded (not a foreground HUD).
+        let widget_stack = vec![mk(30, 728, -2147483601, "通知中心", full)];
+        assert!(select_window_hit(&widget_stack, 999, 100, 100, exec_of).is_none());
+    }
+
+    #[test]
+    fn process_exec_path_resolves_current_binary_and_rejects_invalid_pids() {
+        let current = process_exec_path(std::process::id() as i32)
+            .expect("proc_pidpath should resolve current test executable");
+        assert!(current.starts_with('/'), "expected absolute path, got {current}");
+        assert!(!is_verified_system_hud_owner("Spotlight", Some(&current)));
+        assert_eq!(process_exec_path(0), None);
+        assert_eq!(process_exec_path(-1), None);
     }
 }

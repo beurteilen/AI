@@ -1,3 +1,4 @@
+use crate::cli_version::{CliVersion, OutdatedCli, check_version};
 use crate::types::{ModelInfo, ProviderStatus};
 use buadive_core::ProviderKind;
 use serde_json::{json, Value};
@@ -15,6 +16,7 @@ pub fn clean_provider_env() -> HashMap<String, String> {
         .filter(|(k, _)| {
             let u = k.to_ascii_uppercase();
             !(u == "GEMINI_HOME"
+                || (cfg!(target_os = "linux") && u == "TYPESAFE_API_KEY")
                 || u.starts_with("AGY_ACP_")
                 || u.starts_with("AGY_CLI_FORCE")
                 || u.starts_with("ANTIGRAVITY_")
@@ -74,6 +76,7 @@ pub fn command_for_provider(kind: &ProviderKind) -> &'static str {
         ProviderKind::Pi => "pi",
         ProviderKind::OpenAiByok => "http",
         ProviderKind::AnthropicByok => "http",
+        ProviderKind::FreebuffByok => "node",
         ProviderKind::GeminiByok => "http",
     }
 }
@@ -90,6 +93,7 @@ pub fn login_command_for_provider(kind: &ProviderKind) -> &'static str {
         ProviderKind::Pi => "pi login",
         ProviderKind::OpenAiByok => "Set OpenAI API key in Settings",
         ProviderKind::AnthropicByok => "Set Anthropic API key in Settings",
+        ProviderKind::FreebuffByok => "Set Codebuff API key in Settings",
         ProviderKind::GeminiByok => "Set Gemini API key in Settings",
     }
 }
@@ -104,6 +108,7 @@ pub fn protocol_for_provider(kind: &ProviderKind) -> &'static str {
         ProviderKind::Claude => "claude stream-json",
         ProviderKind::Grok => "grok-session",
         ProviderKind::Pi => "pi-cli",
+        ProviderKind::FreebuffByok => "codebuff-sdk",
         ProviderKind::OpenAiByok | ProviderKind::AnthropicByok | ProviderKind::GeminiByok => {
             "byok-http-sse"
         }
@@ -208,9 +213,15 @@ pub fn fallback_models(kind: &ProviderKind) -> Vec<ModelInfo> {
             ModelInfo { id: "claude-sonnet-5-5".into(), name: "Claude Sonnet 5.5".into(), description: "".into(), supported_efforts: effort_none() },
             ModelInfo { id: "claude-sonnet-4-6".into(), name: "Claude Sonnet 4.6".into(), description: "".into(), supported_efforts: effort_none() },
         ],
+        ProviderKind::FreebuffByok => vec![ModelInfo { id: crate::freebuff::MODEL.into(), name: "Gemini 3.1 Flash Lite".into(), description: "Codebuff API credits".into(), supported_efforts: effort_none() }],
         ProviderKind::GeminiByok => vec![
-            ModelInfo { id: "gemini-2.5-flash".into(), name: "Gemini 2.5 Flash".into(), description: "".into(), supported_efforts: effort_none() },
-            ModelInfo { id: "gemini-2.5-pro".into(), name: "Gemini 2.5 Pro".into(), description: "".into(), supported_efforts: effort_none() },
+            // First, because free keys allow far more requests a day to this one.
+            ModelInfo { id: "gemini-3.5-flash-lite".into(), name: "Gemini 3.5 Flash-Lite".into(), description: "".into(), supported_efforts: effort_none() },
+            ModelInfo { id: "gemini-helium".into(), name: "Gemini Helium".into(), description: "".into(), supported_efforts: effort_none() },
+            ModelInfo { id: "gemini-3.8-flash".into(), name: "Gemini 3.8 Flash".into(), description: "".into(), supported_efforts: effort_none() },
+            // Google has no free use for these two.
+            ModelInfo { id: "gemini-4-neon".into(), name: "Gemini Neon (paid)".into(), description: "".into(), supported_efforts: effort_none() },
+            ModelInfo { id: "gemini-4-carbon".into(), name: "Gemini Carbon (paid)".into(), description: "".into(), supported_efforts: effort_none() },
         ],
     }
 }
@@ -252,9 +263,10 @@ fn usable_candidate(command: &str, path: &Path) -> bool {
 pub fn winget_package(command: &str) -> Option<&'static str> {
     Some(match command {
         "codex" => "OpenAI.Codex",
-        "agy" => "Google.AntigravityCLI",
+        "agy" | "antigravity" => "Google.AntigravityCLI",
         "claude" => "Anthropic.ClaudeCode",
         "opencode" => "Anomaly.OpenCode",
+        "llama-server" => "ggml.llamacpp",
         _ => return None,
     })
 }
@@ -265,13 +277,27 @@ pub fn winget_package(command: &str) -> Option<&'static str> {
 /// keeps its original name (Codex ships as `codex-x86_64-pc-windows-msvc.exe`).
 fn resolve_winget_package(command: &str, packages: &Path) -> Option<PathBuf> {
     let prefix = format!("{}_", winget_package(command)?);
-    let names = [
-        format!("{command}.exe"),
-        format!("{command}-{}-pc-windows-msvc.exe", std::env::consts::ARCH),
-    ];
+    // Some packages ship the binary under an alias or product name rather than the
+    // short command name (Google.AntigravityCLI can ship `antigravity.exe` or place
+    // the binary inside a nested `bin\` folder, #68).
+    let folder = prefix.trim_end_matches('_').rsplit('.').next().unwrap_or(command);
+    let mut stems = vec![command.to_string(), folder.to_string()];
+    match command {
+        "agy" => stems.push("antigravity".into()),
+        "antigravity" => stems.push("agy".into()),
+        _ => {}
+    }
+    let mut names = Vec::with_capacity(stems.len() * 2);
+    for stem in stems {
+        names.push(format!("{stem}.exe"));
+        names.push(format!("{stem}-{}-pc-windows-msvc.exe", std::env::consts::ARCH));
+    }
     std::fs::read_dir(packages).ok()?.flatten()
         .filter(|dir| dir.file_name().to_string_lossy().starts_with(&prefix))
-        .flat_map(|dir| names.iter().map(move |name| dir.path().join(name)))
+        .flat_map(|dir| {
+            let root = dir.path();
+            names.iter().flat_map(move |name| [root.join(name), root.join("bin").join(name)])
+        })
         .find(|path| usable_candidate(command, path))
 }
 
@@ -299,6 +325,8 @@ fn install_dirs() -> Vec<PathBuf> {
         PathBuf::from(&local_app).join(r"Microsoft\WindowsApps"),
         PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default()).join(r"WinGet\Links"),
         PathBuf::from(&local_app).join("agy").join("bin"),
+        PathBuf::from(&local_app).join("Programs").join("agy").join("bin"),
+        PathBuf::from(&userprofile).join(".gemini").join("bin"),
         PathBuf::from(&appdata).join("npm"),
         PathBuf::from(&userprofile).join(".grok").join("bin"),
         PathBuf::from(&userprofile).join(".local").join("bin"),
@@ -381,28 +409,40 @@ pub async fn login_info(kind: &ProviderKind, path: &Path, id: Option<uuid::Uuid>
     }
 }
 
-pub async fn discover_provider(kind: ProviderKind, live_discover: bool) -> ProviderStatus {
+/// `known` is the last confirmed outdated version. It stands until this check confirms another one,
+/// so a CLI that cannot answer halfway through an update is not taken for a supported one.
+pub async fn discover_provider(kind: ProviderKind, live_discover: bool, known: Option<OutdatedCli>) -> ProviderStatus {
     let id = buadive_core::AppConfig::load().account_id(&kind);
-    discover_account(kind, live_discover, id).await
+    let exe = resolve_executable(command_for_provider(&kind));
+    account_status(kind, exe, live_discover, id, known).await
 }
 
-async fn discover_account(kind: ProviderKind, live_discover: bool, id: Option<uuid::Uuid>) -> ProviderStatus {
+async fn account_status(
+    kind: ProviderKind, exe: Option<PathBuf>, live_discover: bool, id: Option<uuid::Uuid>, known: Option<OutdatedCli>,
+) -> ProviderStatus {
     let command = command_for_provider(&kind);
-    let exe = resolve_executable(command);
     let installed = kind.is_byok() || exe.is_some();
+    let outdated = match &exe {
+        Some(path) => match check_version(&kind, path).await {
+            CliVersion::Supported => None,
+            CliVersion::Outdated(old) => Some(old),
+            CliVersion::Unknown => known,
+        },
+        None => known,
+    };
     let login = match &exe {
-        Some(path) => login_info(&kind, path, id).await,
-        None => None,
+        Some(path) if outdated.is_none() => login_info(&kind, path, id).await,
+        _ => None,
     };
 
     let signed_in = login.as_ref().map(|v|v.0);
     let (supports_effort, effort_levels) = match kind {
-        ProviderKind::Antigravity => (true, vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()]),
-        ProviderKind::Codex => (true, vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()]),
-        ProviderKind::Claude => (true, vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()]),
-        ProviderKind::Grok => (true, vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()]),
-        ProviderKind::OpenCode | ProviderKind::Pi => (true, vec!["low".into(), "medium".into(), "high".into()]),
-        ProviderKind::OpenAiByok | ProviderKind::GeminiByok => (true, vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()]),
+        ProviderKind::Antigravity => (true, vec!["none".into(), "low".into(), "medium".into(), "high".into(), "xhigh".into()]),
+        ProviderKind::Codex => (true, vec!["none".into(), "low".into(), "medium".into(), "high".into(), "xhigh".into()]),
+        ProviderKind::Claude => (true, vec!["none".into(), "low".into(), "medium".into(), "high".into(), "xhigh".into()]),
+        ProviderKind::Grok => (true, vec!["none".into(), "low".into(), "medium".into(), "high".into(), "xhigh".into()]),
+        ProviderKind::OpenCode | ProviderKind::Pi => (true, vec!["none".into(), "low".into(), "medium".into(), "high".into()]),
+        ProviderKind::OpenAiByok | ProviderKind::GeminiByok => (true, vec!["none".into(), "low".into(), "medium".into(), "high".into(), "xhigh".into()]),
         _ => (false, vec![]),
     };
     let supports_vision = !matches!(kind, ProviderKind::Grok | ProviderKind::Kiro | ProviderKind::Pi);
@@ -410,13 +450,29 @@ async fn discover_account(kind: ProviderKind, live_discover: bool, id: Option<uu
     let mut models = fallback_models(&kind);
     let mut source = "presets".to_string();
 
-    if live_discover && !kind.is_byok() && signed_in != Some(false) {
+    if live_discover && !kind.is_byok() && outdated.is_none() && signed_in != Some(false) {
         if let Some(ref exe_path) = exe {
             if let Ok(Some(live)) = probe_live_models(&kind, exe_path, id).await {
                 if !live.is_empty() {
                     models = live;
                     source = "CLI".to_string();
                 }
+            }
+        }
+    }
+
+    // OpenAI-compatible BYOK gateways (Groq) and local servers (LM Studio, Ollama)
+    // publish their real model list on `GET {base}/models`.
+    if live_discover && kind == ProviderKind::OpenAiByok {
+        let cfg = buadive_core::AppConfig::load();
+        let api = cfg.account(&kind).filter(|a| a.kind.is_byok()).map_or(&cfg.byok, |a| &a.api);
+        let base = crate::byok::openai_base(&api.openai_base_url).to_string();
+        let key = api.openai_api_key.trim().to_string();
+        // Local servers need no key; remote gateways need one before probing.
+        if !key.is_empty() || is_loopback_base(&base) {
+            if let Some(live) = probe_openai_compat_models(&base, &key).await {
+                models = live;
+                source = "API".to_string();
             }
         }
     }
@@ -428,6 +484,7 @@ async fn discover_account(kind: ProviderKind, live_discover: bool, id: Option<uu
         command: command.to_string(),
         executable_path: exe.map(|p| p.to_string_lossy().to_string()),
         installed,
+        outdated,
         signed_in,
         account_email: login.and_then(|v|v.1),
         login_command: login_command_for_provider(&kind).to_string(),
@@ -441,13 +498,16 @@ async fn discover_account(kind: ProviderKind, live_discover: bool, id: Option<uu
     }
 }
 
-pub async fn probe_all_providers(live_discover: bool) -> Vec<ProviderStatus> {
+/// `last` is the previous result, or empty on first discovery. See `discover_provider`.
+pub async fn probe_all_providers(live_discover: bool, last: &[ProviderStatus]) -> Vec<ProviderStatus> {
     let cfg = buadive_core::AppConfig::load();
     let mut handles = Vec::new();
     for kind in ProviderKind::all().iter().cloned() {
         let id = cfg.account_id(&kind);
+        let known = last.iter().find(|p| p.kind == kind).and_then(|p| p.outdated.clone());
         handles.push(tokio::spawn(async move {
-            discover_account(kind, live_discover, id).await
+            let exe = resolve_executable(command_for_provider(&kind));
+            account_status(kind, exe, live_discover, id, known).await
         }));
     }
     let mut out = Vec::new();
@@ -467,6 +527,73 @@ async fn probe_live_models(kind: &ProviderKind, exe: &Path, id: Option<uuid::Uui
         ProviderKind::Codex => probe_codex_models(exe, id).await,
         _ => Ok(None),
     }
+}
+
+/// Local OpenAI-compatible servers (LM Studio, Ollama) serve `/v1` on loopback and
+/// need no API key to list their models.
+fn is_loopback_base(base: &str) -> bool {
+    reqwest::Url::parse(base)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        .is_some_and(|h| {
+            h == "127.0.0.1" || h == "localhost" || h == "[::1]" || h == "::1" || h == "0.0.0.0"
+        })
+}
+
+/// Fetches the live model list from an OpenAI-compatible endpoint (`GET {base}/models`).
+/// Serves BYOK gateways such as Groq and local LM Studio / Ollama servers, which would
+/// otherwise fall back to OpenAI-hosted model names.
+///
+/// Speech, embedding and moderation models are skipped because they cannot serve
+/// chat completions. Returns `None` (and keeps the preset list) on any failure.
+pub async fn probe_openai_compat_models(base: &str, key: &str) -> Option<Vec<ModelInfo>> {
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .ok()?;
+    let mut probe = http
+        .get(format!("{}/models", base.trim_end_matches('/')))
+        .header("User-Agent", crate::byok::buadive_user_agent());
+    let key = key.trim();
+    if !key.is_empty() {
+        probe = probe.bearer_auth(key);
+    }
+    let resp = probe.send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let json: Value = resp.json().await.ok()?;
+    let mut ids: Vec<String> = json
+        .get("data")
+        .and_then(|d| d.as_array())
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|r| r.get("id").and_then(|v| v.as_str()))
+                .filter(|id| {
+                    let id = id.to_ascii_lowercase();
+                    !["whisper", "tts", "embed", "guard", "rerank", "safety", "moderation"]
+                        .iter()
+                        .any(|needle| id.contains(needle))
+                })
+                .map(|id| id.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.sort();
+    ids.dedup();
+    if ids.is_empty() {
+        return None;
+    }
+    Some(
+        ids.iter()
+            .map(|id| ModelInfo {
+                id: id.clone(),
+                name: id.clone(),
+                description: String::new(),
+                supported_efforts: Vec::new(),
+            })
+            .collect(),
+    )
 }
 
 async fn probe_acp_models(kind: &ProviderKind, exe: &Path, id: Option<uuid::Uuid>) -> Result<Option<Vec<ModelInfo>>, anyhow::Error> {
@@ -548,6 +675,21 @@ pub fn read_opencode_preferred_models_from(home: &Path) -> Vec<String> {
             if let Some(m) = v.get("model").and_then(|m| m.as_str()) {
                 push_unique(m.to_string());
             }
+            // Local OpenAI-compatible backends often have no auth or recent-model entry.
+            if let Some(providers) = v.get("provider").and_then(Value::as_object) {
+                for (provider, entry) in providers {
+                    if v["disabled_providers"].as_array().is_some_and(|ids| ids.iter().any(|id| id == provider.as_str()))
+                        || v["enabled_providers"].as_array().is_some_and(|ids| !ids.iter().any(|id| id == provider.as_str()))
+                    {
+                        continue;
+                    }
+                    if let Some(models) = entry.get("models").and_then(Value::as_object) {
+                        for model in models.keys() {
+                            push_unique(format!("{provider}/{model}"));
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -617,7 +759,7 @@ pub fn parse_acp_session_models(sess: &Value) -> Vec<ModelInfo> {
     }
 
     let order_efforts = |list: &mut Vec<String>| {
-        const ORDER: &[&str] = &["low", "medium", "high", "xhigh"];
+        const ORDER: &[&str] = &["none", "low", "medium", "high", "xhigh"];
         list.sort_by_key(|e| ORDER.iter().position(|o| *o == e.as_str()).unwrap_or(99));
     };
 
@@ -636,6 +778,7 @@ pub fn parse_acp_session_models(sess: &Value) -> Vec<ModelInfo> {
                 for opt in arr {
                     if let Some(val) = opt.get("value").and_then(|v| v.as_str()) {
                         let mapped = match val.to_ascii_lowercase().as_str() {
+                            "none" | "off" => Some("none"),
                             "low" => Some("low"),
                             "medium" => Some("medium"),
                             "high" => Some("high"),
@@ -765,7 +908,7 @@ async fn probe_codex_models(exe: &Path, id: Option<uuid::Uuid>) -> Result<Option
                         .map(|effs| {
                             effs.iter()
                                 .filter_map(|e| e.get("reasoningEffort").and_then(|s| s.as_str()))
-                                .filter(|s| matches!(*s, "low" | "medium" | "high" | "xhigh"))
+                                .filter(|s| matches!(*s, "none" | "low" | "medium" | "high" | "xhigh"))
                                 .map(|s| s.to_string())
                                 .collect()
                         })
@@ -796,20 +939,18 @@ pub fn spawn_cli_command(exe: &Path, args: &[&str]) -> Command {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if ext == "cmd" || ext == "bat" {
+    let mut cmd = if ext == "cmd" || ext == "bat" {
         let mut cmd = Command::new("cmd.exe");
         cmd.arg("/D").arg("/C").arg(exe);
-        for a in args {
-            cmd.arg(a);
-        }
         cmd
     } else {
-        let mut cmd = Command::new(exe);
-        for a in args {
-            cmd.arg(a);
-        }
-        cmd
-    }
+        Command::new(exe)
+    };
+    // Some CLI fallback paths inherit the parent environment directly.
+    #[cfg(target_os = "linux")]
+    cmd.env_remove("TYPESAFE_API_KEY");
+    cmd.args(args);
+    cmd
 }
 
 async fn send_rpc(stdin: &mut tokio::process::ChildStdin, id: u64, method: &str, params: Value) -> Result<(), anyhow::Error> {
@@ -842,6 +983,120 @@ async fn read_rpc_response(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn jev_key_is_excluded_from_explicit_and_inherited_cli_environments() {
+        assert!(!clean_provider_env().contains_key("TYPESAFE_API_KEY"));
+        let cmd = spawn_cli_command(Path::new("claude"), &[]);
+        assert!(cmd.as_std().get_envs().any(|(name, value)| {
+            name == "TYPESAFE_API_KEY" && value.is_none()
+        }));
+    }
+
+    #[tokio::test]
+    async fn openai_compat_model_probe_lists_servable_chat_models() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = r#"{"data":[
+            {"id":"whisper-large-v3-turbo"},
+            {"id":"llama-3.3-70b-versatile"},
+            {"id":"llama-3.1-8b-instant"},
+            {"id":"llama-3.3-70b-versatile"},
+            {"id":"playground-gemma-multi"}
+        ]}"#;
+        let req_task = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+            let _ = sock.shutdown().await;
+            req
+        });
+
+        let models = probe_openai_compat_models(&format!("http://{addr}"), "")
+            .await
+            .expect("models");
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["llama-3.1-8b-instant", "llama-3.3-70b-versatile", "playground-gemma-multi"]
+        );
+        // A keyless local probe must not carry any Authorization header.
+        let req = req_task.await.unwrap();
+        assert!(req.starts_with("get /models"));
+        assert!(!req.contains("authorization"));
+    }
+
+    #[tokio::test]
+    async fn openai_compat_model_probe_fails_closed_on_http_errors() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await.unwrap_or(0);
+            let resp = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            sock.write_all(resp.as_bytes()).await.unwrap();
+            let _ = sock.shutdown().await;
+        });
+
+        assert!(probe_openai_compat_models(&format!("http://{addr}"), "gsk_missing").await.is_none());
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn known_outdated_cli_stays_flagged_until_a_supported_version_is_confirmed() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("buadive-recheck-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let (cli, reply, calls) = (root.join("agy"), root.join("reply"), root.join("calls"));
+        std::fs::write(&cli, format!("#!/bin/sh\necho \"$*\" >> '{}'\n. '{}'\n", calls.display(), reply.display())).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let check = async |reply_with: Option<&str>, known: Option<OutdatedCli>| {
+            let _ = std::fs::remove_file(&calls);
+            if let Some(script) = reply_with { std::fs::write(&reply, script).unwrap(); }
+            let exe = reply_with.map(|_| cli.clone());
+            let status = account_status(ProviderKind::Antigravity, exe, false, None, known).await;
+            (status, std::fs::read_to_string(&calls).unwrap_or_default())
+        };
+
+        // First discovery: nothing is known, so an unreadable version is still allowed to sign in.
+        let (first, asked) = check(Some("echo updating"), None).await;
+        assert!(first.needs_update().is_none());
+        assert_eq!(asked, "--version\nlogin --status\n");
+
+        let (old, asked) = check(Some("echo 1.5.10"), None).await;
+        let known = old.outdated.clone();
+        assert_eq!(old.needs_update().unwrap().installed, "1.5.10");
+        assert_eq!(asked, "--version\n");
+
+        for unreadable in ["echo updating", "exit 1", "echo 1.6.4; exit 1"] {
+            let (status, asked) = check(Some(unreadable), known.clone()).await;
+            assert_eq!(status.needs_update(), known.as_ref(), "{unreadable}");
+            assert_eq!(asked, "--version\n", "{unreadable}");
+        }
+
+        // Removed: shown as missing, but remembered in case it comes back half updated.
+        let (gone, _) = check(None, known.clone()).await;
+        assert!(!gone.installed && gone.needs_update().is_none());
+        let (back, asked) = check(Some("echo updating"), gone.outdated).await;
+        assert!(back.needs_update().is_some());
+        assert_eq!(asked, "--version\n");
+
+        let (new, asked) = check(Some("echo 1.6.4"), back.outdated).await;
+        assert!(new.outdated.is_none());
+        assert_eq!(asked, "--version\nlogin --status\n");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn finds_executables_only_and_gives_launchers_a_full_path() {
@@ -889,8 +1144,22 @@ mod tests {
         assert_eq!(resolve_winget_package("codex", &root), None);
         let codex = add("OpenAI.Codex", &format!("codex-{}-pc-windows-msvc.exe", std::env::consts::ARCH));
         let agy = add("Google.AntigravityCLI", "agy.exe");
+        let antigravity = add("Google.AntigravityCLI", "antigravity.exe");
         assert_eq!(resolve_winget_package("codex", &root), Some(codex));
-        assert_eq!(resolve_winget_package("agy", &root), Some(agy));
+        assert_eq!(resolve_winget_package("agy", &root), Some(agy.clone()));
+        assert_eq!(resolve_winget_package("antigravity", &root), Some(antigravity.clone()));
+        // When the WinGet package only ships `antigravity.exe` (or nested `bin\antigravity.exe`),
+        // looking up `"agy"` must still resolve it (#68).
+        std::fs::remove_file(&agy).unwrap();
+        assert_eq!(resolve_winget_package("agy", &root), Some(antigravity.clone()));
+        std::fs::remove_file(&antigravity).unwrap();
+        let nested_dir = root
+            .join("Google.AntigravityCLI_Microsoft.Winget.Source_8wekyb3d8bbwe")
+            .join("bin");
+        std::fs::create_dir_all(&nested_dir).unwrap();
+        let nested_exe = nested_dir.join("antigravity.exe");
+        std::fs::write(&nested_exe, "").unwrap();
+        assert_eq!(resolve_winget_package("agy", &root), Some(nested_exe));
         assert_eq!(resolve_winget_package("claude", &root), None);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -933,6 +1202,17 @@ mod tests {
         assert_eq!(models[1].id, "gemini-4-carbon");
         assert_eq!(models[1].supported_efforts, vec!["medium"]);
         assert!(models[2].supported_efforts.is_empty());
+    }
+
+    #[test]
+    fn opencode_local_models_do_not_require_an_auth_entry() {
+        let dir = std::env::temp_dir().join(format!("buadive-local-{}", uuid::Uuid::new_v4()));
+        let cfg = dir.join(".config/opencode");
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::write(cfg.join("opencode.json"), r#"{"disabled_providers":["off"],
+            "provider":{"ollama":{"models":{"local":{}}},"off":{"models":{"hidden":{}}}}}"#).unwrap();
+        assert_eq!(read_opencode_preferred_models_from(&dir), ["ollama/local"]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -59,6 +59,11 @@ const PRIVATE_BROWSERS: &[(&str, &[&str], &str)] = &[
 ];
 
 pub(super) fn open_private(url: &str) -> Result<Option<&'static str>> {
+    anyhow::ensure!(
+        (url.starts_with("https://") || url.starts_with("http://"))
+            && !url.chars().any(|c| c.is_control() || c.is_whitespace()),
+        "Expected safe http/https URL"
+    );
     for (app, flags, label) in PRIVATE_BROWSERS {
         if let Some(path) = app_folders().iter().map(|f| f.join(format!("{app}.app"))).find(|p| p.exists()) {
             // A new instance hands the flags to the browser that is already running.
@@ -69,12 +74,20 @@ pub(super) fn open_private(url: &str) -> Result<Option<&'static str>> {
     Ok(None)
 }
 
-pub(super) fn shell_execute(target: &str, args: Option<&str>) -> Result<()> {
-    let is_url = target.contains("://") || ["mailto:", "x-apple."].iter().any(|p| target.starts_with(p));
-    let is_app = target.ends_with(".app") || !(is_url || Path::new(target).exists());
+pub(super) fn is_url_target(target: &str) -> bool {
+    let low = target.to_ascii_lowercase();
+    low.contains("://")
+        || low.starts_with("mailto:")
+        || low.starts_with("x-apple.systempreferences:")
+}
+
+pub(super) fn build_open_command(target: &str, args: Option<&str>) -> Command {
+    let is_url = is_url_target(target);
+    let is_app = !is_url && (target.ends_with(".app") || !Path::new(target).exists());
     let mut open = Command::new("/usr/bin/open");
     if !is_app {
-        return run(open.arg(target));
+        open.arg(target);
+        return open;
     }
     open.arg("-a").arg(target);
     if let Some(args) = args.map(str::trim).filter(|a| !a.is_empty()) {
@@ -87,6 +100,11 @@ pub(super) fn shell_execute(target: &str, args: Option<&str>) -> Result<()> {
             open.arg("--args").args(args.split_whitespace());
         }
     }
+    open
+}
+
+pub(super) fn shell_execute(target: &str, args: Option<&str>) -> Result<()> {
+    let mut open = build_open_command(target, args);
     run(&mut open)
 }
 

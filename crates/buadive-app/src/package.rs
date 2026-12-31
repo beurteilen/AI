@@ -6,5 +6,8 @@ mod platform;
 #[cfg(target_os = "macos")]
 #[path = "package/macos.rs"]
 mod platform;
+#[cfg(target_os = "linux")]
+#[path = "package/linux.rs"]
+mod platform;
 
 pub use platform::*;
