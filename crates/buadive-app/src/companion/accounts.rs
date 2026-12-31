@@ -25,6 +25,7 @@ impl CompanionState {
         self.anthropic_key_edit = TextEdit::new(&api.anthropic_api_key);
         self.anthropic_url_edit = TextEdit::new(&api.anthropic_base_url);
         self.gemini_key_edit = TextEdit::new(&api.gemini_api_key);
+        self.freebuff_key_edit = TextEdit::new(&api.freebuff_api_key);
         self.gemini_url_edit = TextEdit::new(&api.gemini_base_url);
         self.remove_confirm = false;
         self.signout_confirm = None;
@@ -68,6 +69,32 @@ impl CompanionState {
         self.trigger_provider_discovery(false);
     }
 
+    /// Selects the named account, creating it if needed, and fills in its API settings.
+    pub(super) fn use_byok_account(
+        &mut self,
+        kind: ProviderKind,
+        name: &str,
+        model: &str,
+        fill: impl FnOnce(&mut buadive_core::ByokConfig),
+    ) -> anyhow::Result<()> {
+        // Keep what was typed for the account selected until now.
+        self.commit_config(true);
+        let cfg = &mut self.cfg_snapshot;
+        let existing = cfg.accounts.iter()
+            .find(|a| a.kind == kind && a.name.eq_ignore_ascii_case(name))
+            .map(|a| a.id);
+        if existing.is_some() {
+            cfg.select_account(kind.clone(), existing, model);
+        } else {
+            cfg.add_account(kind.clone(), name, model)?;
+        }
+        fill(self.cfg_snapshot.api_mut());
+        self.reload_account();
+        self.reset_session();
+        self.refresh_account(&kind);
+        Ok(())
+    }
+
     fn create_account(&mut self) {
         let Some(kind) = self.adding_account.clone() else {
             return;
@@ -94,13 +121,14 @@ impl CompanionState {
         self.reload_account();
         self.reset_session();
         self.refresh_account(&kind);
+        let lang = self.lang();
         if kind.is_byok() {
             self.settings_page = 0;
             self.toast =
-                Some("Set the endpoint, API key and model, then test the connection.".into());
+                Some(tr(lang, "Enter the endpoint, access key and model, then test the connection.").into());
         } else {
             self.connection_note =
-                Some("Account added. Select Sign in to connect it in the provider window.".into());
+                Some(tr(lang, "Account added. Select Sign in to connect it in the provider window.").into());
         }
     }
 
@@ -111,7 +139,7 @@ impl CompanionState {
         };
         if !self.remove_confirm {
             self.remove_confirm = true;
-            self.connection_note = Some("Remove this entry? Sign out first to revoke CLI access. Local CLI files will remain.".into());
+            self.connection_note = Some(tr(self.lang(), "Remove this entry? Sign out first to revoke access. Local provider files will remain.").into());
             return;
         }
         if let Some(deps) = &self.deps {
@@ -139,17 +167,18 @@ impl CompanionState {
 }
 
 pub(super) fn controls(s: &CompanionState, p: &ProviderStatus, k: &Kit, prefix: &str) -> El {
+    let lang = s.lang();
     let kind = p.kind.clone();
-    let mut actions = row().gap(6.).items_center();
+    let mut actions = row().gap(6.).items_center().flex_wrap();
     let confirm = s.signout_confirm.as_ref() == Some(&kind);
     let busy = s.connecting.is_some() || s.live_status.running || s.test_running;
     if p.kind.is_byok() || p.signed_in != Some(true) || s.connecting.as_ref() == Some(&kind) {
-        actions = actions.child(provider_button(s, p, k, prefix));
+        actions = actions.child(super::providers::provider_button(s, p, k, prefix));
     }
-    if p.installed && !kind.is_byok() && p.signed_in != Some(false) && s.connecting.is_none() {
+    if p.installed && p.outdated.is_none() && !kind.is_byok() && p.signed_in != Some(false) && s.connecting.is_none() {
         if confirm {
             actions = actions.child(
-                Button::new("Cancel")
+                Button::new(tr(lang, "Cancel"))
                     .variant(ButtonVariant::GhostMuted)
                     .on_press(|s: &mut CompanionState| {
                         s.signout_confirm = None;
@@ -160,11 +189,11 @@ pub(super) fn controls(s: &CompanionState, p: &ProviderStatus, k: &Kit, prefix: 
             );
         }
         actions = actions.child(
-            Button::new(if confirm {
+            Button::new(tr(lang, if confirm {
                 "Confirm sign out"
             } else {
                 "Sign out"
-            })
+            }))
             .variant(ButtonVariant::Neutral)
             .disabled(busy || s.discovering_providers)
             .on_press(move |s: &mut CompanionState| s.connect_provider(kind.clone(), true, true))
@@ -176,12 +205,13 @@ pub(super) fn controls(s: &CompanionState, p: &ProviderStatus, k: &Kit, prefix: 
 }
 
 pub(super) fn picker(s: &CompanionState, k: &Kit, kind: &ProviderKind, prefix: &str) -> El {
+    let lang = s.lang();
     let mut choices = row().items_center().flex_wrap().gap(6.);
     if !s.cfg_snapshot.accounts.iter().any(|a| &a.kind == kind) {
         return el();
     }
     let current = s.cfg_snapshot.account_id(kind);
-    for (id, name) in std::iter::once((None, "Default")).chain(
+    for (id, name) in std::iter::once((None, tr(lang, "Default"))).chain(
         s.cfg_snapshot
             .accounts
             .iter()
@@ -206,14 +236,15 @@ pub(super) fn picker(s: &CompanionState, k: &Kit, kind: &ProviderKind, prefix: &
 }
 
 pub(super) fn panel(s: &CompanionState, k: &Kit) -> El {
+    let lang = s.lang();
     let busy = s.connecting.is_some() || s.live_status.running || s.test_running;
     let mut body = col().w_full().gap(10.);
     if let Some(selected) = &s.adding_account {
-        let mut drivers = row().flex_wrap().gap(6.);
+        let mut drivers = row().w_full().flex_wrap().gap(6.);
         for kind in ProviderKind::all().iter().filter(|k| supports_accounts(k)) {
             let pk = kind.clone();
             let name = if *kind == ProviderKind::OpenAiByok {
-                "OpenAI compatible"
+                tr(lang, "OpenAI compatible")
             } else {
                 kind.display_name()
             };
@@ -231,28 +262,29 @@ pub(super) fn panel(s: &CompanionState, k: &Kit) -> El {
         }
         body = body
             .child(drivers)
-            .child(field_label(if selected.is_byok() {
-                "Each connection has its own API key, endpoint and model."
+            .child(field_label(tr(lang, if selected.is_byok() {
+                "Each connection has its own access key, endpoint and model."
             } else {
-                "Sign in separately with the provider CLI. Your default login stays available."
-            }))
+                "Sign in separately with the provider. Your default login stays available."
+            })))
             .child(
                 row()
                     .w_full()
+                    .flex_wrap()
                     .gap(8.)
                     .items_center()
                     .child(
-                        col().grow(1.).min_w(0.).child(
+                        col().grow(1.).min_w(130.).child(
                             TextInput::new(&s.account_name)
                                 .width(None)
-                                .placeholder("Account name")
+                                .placeholder(tr(lang, "Account name"))
                                 .on_edit(|s: &mut CompanionState| &mut s.account_name)
-                                .build(k)
-                                .label("Account name"),
+                                .label(tr(lang, "Account name"))
+                                .build(k),
                         ),
                     )
                     .child(
-                        Button::new("Cancel")
+                        Button::new(tr(lang, "Cancel"))
                             .variant(ButtonVariant::GhostMuted)
                             .on_press(|s: &mut CompanionState| {
                                 s.adding_account = None;
@@ -262,7 +294,7 @@ pub(super) fn panel(s: &CompanionState, k: &Kit) -> El {
                             .key("cancel-account"),
                     )
                     .child(
-                        Button::new("Add")
+                        Button::new(tr(lang, "Add"))
                             .variant(ButtonVariant::Contrast)
                             .disabled(busy)
                             .on_press(|s: &mut CompanionState| s.create_account())
@@ -271,9 +303,9 @@ pub(super) fn panel(s: &CompanionState, k: &Kit) -> El {
                     ),
             );
     } else {
-        let mut header = row().w_full().items_center().gap(8.).child(
-            text(s.cfg_snapshot.model_pill_label())
-                .font(inter_style(14., 600.))
+        let mut header = row().w_full().items_center().flex_wrap().gap(8.).child(
+            text(i18n::model_pill_label(lang, &s.cfg_snapshot))
+                .font(ui_style(lang, 14., 600.))
                 .color(text_primary())
                 .grow(1.)
                 .truncate(),
@@ -281,7 +313,7 @@ pub(super) fn panel(s: &CompanionState, k: &Kit) -> El {
         if s.cfg_snapshot.account(&s.cfg_snapshot.provider).is_some() {
             if s.remove_confirm {
                 header = header.child(
-                    Button::new("Cancel")
+                    Button::new(tr(lang, "Cancel"))
                         .variant(ButtonVariant::GhostMuted)
                         .on_press(|s: &mut CompanionState| {
                             s.remove_confirm = false;
@@ -292,11 +324,11 @@ pub(super) fn panel(s: &CompanionState, k: &Kit) -> El {
                 );
             }
             header = header.child(
-                Button::new(if s.remove_confirm {
+                Button::new(tr(lang, if s.remove_confirm {
                     "Confirm removal"
                 } else {
                     "Remove"
-                })
+                }))
                 .disabled(busy)
                 .variant(ButtonVariant::Neutral)
                 .on_press(|s: &mut CompanionState| s.remove_account())
@@ -306,7 +338,8 @@ pub(super) fn panel(s: &CompanionState, k: &Kit) -> El {
         }
         body = body.child(
             header.child(
-                Button::new("+ Add provider")
+                Button::new(tr(lang, "Add provider"))
+                    .icon(&ICON_NEW)
                     .variant(ButtonVariant::Contrast)
                     .disabled(busy)
                     .on_press(|s: &mut CompanionState| {
@@ -328,6 +361,8 @@ pub(super) fn panel(s: &CompanionState, k: &Kit) -> El {
             if s.cfg_snapshot.accounts.iter().any(|a| &a.kind == kind) {
                 body = body.child(
                     row()
+                        .w_full()
+                        .flex_wrap()
                         .items_center()
                         .gap(10.)
                         .child(
@@ -341,5 +376,5 @@ pub(super) fn panel(s: &CompanionState, k: &Kit) -> El {
             }
         }
     }
-    section_card("Accounts", body)
+    section_card(tr(lang, "Accounts"), body)
 }

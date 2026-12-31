@@ -208,18 +208,60 @@ impl Drop for RestorePointer {
     }
 }
 
-/// The point must hit the observed app, including its popups and menus.
-fn check_target(expected: isize, x: i32, y: i32) -> Result<()> {
-    require_access()?;
-    let (id, pid) = buadive_uia::window_at(x, y)
-        .ok_or_else(|| anyhow!("Point ({x},{y}) is outside any visible window."))?;
-    if expected != 0 && id != expected && buadive_uia::window_pid(expected) != Some(pid) {
-        let bounds = buadive_uia::window_info(expected)
-            .map(|w| format!(" [{},{}..{},{}]", w.rect.left, w.rect.top, w.rect.right, w.rect.bottom))
-            .unwrap_or_default();
-        bail!("Point ({x},{y}) is outside the observed window{bounds} or obscured. Use coordinates strictly inside the window bounds or refresh the UI.");
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetHit {
+    /// No expected window was specified (`expected == 0`).
+    Unscoped,
+    /// Point hit the expected window or another window/menu of the same process.
+    ObservedApp,
+    /// Point hit an allowlisted macOS system HUD overlay (`screencaptureui`, `ControlCenter`,
+    /// `SystemUIServer`, `NotificationCenter`, `Spotlight`). Must NOT refocus the old app window
+    /// or the transient HUD can dismiss before the synthetic event lands.
+    SystemHud,
+}
+
+impl TargetHit {
+    fn should_focus_expected(self) -> bool {
+        matches!(self, Self::ObservedApp)
     }
-    Ok(())
+}
+
+fn classify_target_hit(
+    expected: isize,
+    expected_pid: Option<i32>,
+    hit: Option<&buadive_uia::WindowHit>,
+    x: i32,
+    y: i32,
+    bounds_hint: impl FnOnce() -> Option<String>,
+) -> Result<TargetHit> {
+    let hit = hit.ok_or_else(|| anyhow!("Point ({x},{y}) is outside any visible window."))?;
+    if expected == 0 {
+        return Ok(TargetHit::Unscoped);
+    }
+    if hit.id == expected || expected_pid == Some(hit.pid) {
+        return Ok(TargetHit::ObservedApp);
+    }
+    if hit.is_system_hud() {
+        return Ok(TargetHit::SystemHud);
+    }
+    let bounds = bounds_hint().unwrap_or_default();
+    bail!("Point ({x},{y}) is outside the observed window{bounds} or obscured. Use coordinates strictly inside the window bounds or refresh the UI.");
+}
+
+/// The point must hit the observed app (including its popups and menus) or an allowlisted
+/// macOS system HUD overlay (`screencaptureui`, `ControlCenter`, `SystemUIServer`,
+/// `NotificationCenter`, `Spotlight`).
+fn check_target(expected: isize, x: i32, y: i32) -> Result<TargetHit> {
+    require_access()?;
+    let hit = buadive_uia::window_hit_at(x, y);
+    let expected_pid = match hit.as_ref() {
+        Some(h) if expected != 0 && h.id != expected => buadive_uia::window_pid(expected),
+        _ => None,
+    };
+    classify_target_hit(expected, expected_pid, hit.as_ref(), x, y, || {
+        buadive_uia::window_info(expected)
+            .map(|w| format!(" [{},{}..{},{}]", w.rect.left, w.rect.top, w.rect.right, w.rect.bottom))
+    })
 }
 
 fn focus_if_given(window: isize) {
@@ -228,18 +270,7 @@ fn focus_if_given(window: isize) {
     }
 }
 
-/// macOS has no public touch injection, so a tap is a click that puts the pointer back.
-pub fn window_tap(window: isize, x: i32, y: i32) -> Result<()> {
-    if window == 0 || crate::screenshot::foreground_hwnd() != Some(window) {
-        bail!("Target window changed before tap.");
-    }
-    mouse_click(window, x, y, false, false)
-}
-
-/// Clicks at `(x, y)`, then returns the pointer to where the user left it.
-pub fn mouse_click(window: isize, x: i32, y: i32, right: bool, double: bool) -> Result<()> {
-    check_target(window, x, y)?;
-    focus_if_given(window);
+fn perform_click(x: i32, y: i32, right: bool, double: bool) -> Result<()> {
     let _restore = RestorePointer::new();
     let (cg, down, up, _) = if right { MouseButton::Right } else { MouseButton::Left }.events();
     move_to(x, y)?;
@@ -251,9 +282,32 @@ pub fn mouse_click(window: isize, x: i32, y: i32, right: bool, double: bool) -> 
     Ok(())
 }
 
-pub fn hover_point(window: isize, x: i32, y: i32) -> Result<()> {
-    check_target(window, x, y)?;
+/// macOS has no public touch injection, so a tap is a click that puts the pointer back.
+pub fn window_tap(window: isize, x: i32, y: i32) -> Result<()> {
+    if window == 0 || crate::screenshot::foreground_hwnd() != Some(window) {
+        bail!("Target window changed before tap.");
+    }
+    if check_target(window, x, y)? != TargetHit::ObservedApp {
+        bail!("Target window changed before tap.");
+    }
     focus_if_given(window);
+    perform_click(x, y, false, false)
+}
+
+/// Clicks at `(x, y)`, then returns the pointer to where the user left it.
+pub fn mouse_click(window: isize, x: i32, y: i32, right: bool, double: bool) -> Result<()> {
+    let hit = check_target(window, x, y)?;
+    if hit.should_focus_expected() {
+        focus_if_given(window);
+    }
+    perform_click(x, y, right, double)
+}
+
+pub fn hover_point(window: isize, x: i32, y: i32) -> Result<()> {
+    let hit = check_target(window, x, y)?;
+    if hit.should_focus_expected() {
+        focus_if_given(window);
+    }
     move_to(x, y)?;
     pause(5);
     Ok(())
@@ -272,15 +326,20 @@ pub fn mouse_drag_cancellable<F: Fn() -> bool>(
 ) -> Result<()> {
     let button = opts.button.unwrap_or(MouseButton::Left);
     let relative = opts.relative || button == MouseButton::Middle;
-    check_target(window, fx, fy)?;
-    if !relative && button == MouseButton::Left {
-        check_target(window, tx, ty)?;
-    }
+    let start_hit = check_target(window, fx, fy)?;
+    let end_hit = if !relative && button == MouseButton::Left {
+        Some(check_target(window, tx, ty)?)
+    } else {
+        None
+    };
     let keys = match opts.modifiers.map(str::trim).filter(|s| !s.is_empty()) {
         Some(m) => parse_keys(m)?,
         None => Vec::new(),
     };
-    focus_if_given(window);
+    let touches_hud = start_hit == TargetHit::SystemHud || end_hit == Some(TargetHit::SystemHud);
+    if start_hit.should_focus_expected() && !touches_hud {
+        focus_if_given(window);
+    }
 
     let slow = relative || button != MouseButton::Left || !keys.is_empty();
     let hold_ms = opts.hold_ms.unwrap_or(if slow { 36 } else { 14 }).clamp(6, 500);
@@ -290,7 +349,7 @@ pub fn mouse_drag_cancellable<F: Fn() -> bool>(
         Some(total) => (total.clamp(20, 4000) / steps as u64).clamp(2, 60),
         None => opts.step_ms.unwrap_or(8).clamp(1, 50),
     };
-    let watch = Watch::new(window, cancelled);
+    let watch = Watch::new(if touches_hud { 0 } else { window }, cancelled);
 
     let _restore = RestorePointer::new();
     move_to(fx, fy)?;
@@ -368,8 +427,10 @@ pub fn mouse_drag_drop_tracked(
     ty: i32,
     cursor: Option<&crate::CursorAnimator>,
 ) -> Result<()> {
-    check_target(src_hwnd, fx, fy)?;
-    focus_if_given(src_hwnd);
+    let hit = check_target(src_hwnd, fx, fy)?;
+    if hit.should_focus_expected() {
+        focus_if_given(src_hwnd);
+    }
     let _restore = RestorePointer::new();
     move_to(fx, fy)?;
     pause(18);
@@ -405,6 +466,41 @@ pub fn mouse_drag_drop_tracked(
     drop(held);
     pause(45);
     Ok(())
+}
+
+/// Multi-item drag-and-drop without clipboard: Cmd+clicks items 2..N, then drags the selection.
+pub fn mouse_multi_drag_drop_tracked(
+    src_hwnd: isize,
+    points: &[(i32, i32)],
+    dst_hwnd: Option<isize>,
+    tx: i32,
+    ty: i32,
+    cursor: Option<&crate::CursorAnimator>,
+) -> Result<()> {
+    let Some(&(first_x, first_y)) = points.first() else {
+        anyhow::bail!("drag_drop requires at least one source item");
+    };
+    if points.len() == 1 {
+        return mouse_drag_drop_tracked(src_hwnd, first_x, first_y, dst_hwnd, tx, ty, cursor);
+    }
+    let hit = check_target(src_hwnd, first_x, first_y)?;
+    if hit.should_focus_expected() {
+        focus_if_given(src_hwnd);
+    }
+    let cmd_keys = parse_keys("cmd")?;
+    mouse_click(src_hwnd, first_x, first_y, false, false)?;
+    pause(40);
+    for &(px, py) in &points[1..] {
+        check_target(src_hwnd, px, py)?;
+        move_to(px, py)?;
+        pause(10);
+        let held = Held::press(MouseButton::Left, px, py, cmd_keys.clone())?;
+        pause(20);
+        drop(held);
+        pause(35);
+    }
+    let &(drag_x, drag_y) = points.first().unwrap();
+    mouse_drag_drop_tracked(src_hwnd, drag_x, drag_y, dst_hwnd, tx, ty, cursor)
 }
 
 pub fn draw_paced(
@@ -459,25 +555,33 @@ pub fn draw_paced(
 }
 
 pub fn mouse_scroll(window: isize, (x, y): (i32, i32), direction: &str, ticks: i32) -> Result<()> {
-    // One Windows wheel tick scrolls three lines.
-    let lines = ticks.clamp(1, 100) * 3;
+    // One Windows wheel tick scrolls three lines; step one tick at a time for smooth scrolling (#58).
+    let count = ticks.clamp(1, 12);
     let (vertical, horizontal) = match direction {
-        "up" => (lines, 0),
-        "down" => (-lines, 0),
-        "left" => (0, lines),
-        "right" => (0, -lines),
+        "up" => (3, 0),
+        "down" => (-3, 0),
+        "left" => (0, 3),
+        "right" => (0, -3),
         _ => bail!("Invalid scroll direction"),
     };
-    check_target(window, x, y)?;
-    focus_if_given(window);
+    let hit = check_target(window, x, y)?;
+    if hit.should_focus_expected() {
+        focus_if_given(window);
+    }
     let _restore = RestorePointer::new();
     move_to(x, y)?;
     pause(8);
-    let event = CGEvent::new_scroll_wheel_event2(
-        source().as_deref(), CGScrollEventUnit::Line, 2, vertical, horizontal, 0,
-    );
-    CGEvent::set_location(event.as_deref(), point(x, y));
-    post(event, CGEventFlags(0))
+    for i in 0..count {
+        let event = CGEvent::new_scroll_wheel_event2(
+            source().as_deref(), CGScrollEventUnit::Line, 2, vertical, horizontal, 0,
+        );
+        CGEvent::set_location(event.as_deref(), point(x, y));
+        post(event, CGEventFlags(0))?;
+        if i + 1 < count {
+            pause(8);
+        }
+    }
+    Ok(())
 }
 
 fn key_event(key: u16, down: bool, flags: CGEventFlags) -> Result<()> {
@@ -736,5 +840,143 @@ mod tests {
         for name in ["volume_up", "volume_down", "mute", "play_pause", "media_next", "media_prev"] {
             assert!(media_key(name).is_some(), "{name}");
         }
+    }
+
+    #[test]
+    fn classify_target_hit_allows_observed_app_and_focuses_it() {
+        let same_win = buadive_uia::WindowHit {
+            id: 100,
+            pid: 500,
+            layer: 0,
+            owner: "Google Chrome".into(),
+            exec_path: Some("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into()),
+        };
+        let res = classify_target_hit(100, Some(500), Some(&same_win), 400, 300, || None).unwrap();
+        assert_eq!(res, TargetHit::ObservedApp);
+        assert!(res.should_focus_expected());
+
+        // Same-PID popup/menu window belongs to the observed app.
+        let same_pid_menu = buadive_uia::WindowHit {
+            id: 101,
+            pid: 500,
+            layer: 101,
+            owner: "Google Chrome".into(),
+            exec_path: Some("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into()),
+        };
+        let res =
+            classify_target_hit(100, Some(500), Some(&same_pid_menu), 420, 320, || None).unwrap();
+        assert_eq!(res, TargetHit::ObservedApp);
+        assert!(res.should_focus_expected());
+    }
+
+    #[test]
+    fn classify_target_hit_allows_system_huds_without_focusing_old_window() {
+        for (owner, layer, exec_path) in [
+            (
+                "screencaptureui",
+                1003,
+                Some("/System/Library/CoreServices/screencaptureui.app/Contents/MacOS/screencaptureui"),
+            ),
+            (
+                "ControlCenter",
+                25,
+                Some("/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter"),
+            ),
+            (
+                "控制中心",
+                25,
+                Some("/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter"),
+            ),
+            (
+                "SystemUIServer",
+                25,
+                Some("/System/Library/CoreServices/SystemUIServer.app/Contents/MacOS/SystemUIServer"),
+            ),
+            (
+                "NotificationCenter",
+                27,
+                Some("/System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter"),
+            ),
+            (
+                "Spotlight",
+                23,
+                Some("/System/Library/CoreServices/Spotlight.app/Contents/MacOS/Spotlight"),
+            ),
+            ("screencaptureui", 8, None),
+            ("ControlCenter", 25, None),
+            ("SystemUIServer", 101, None),
+            ("NotificationCenter", 25, None),
+            ("Spotlight", 23, None),
+        ] {
+            let hud = buadive_uia::WindowHit {
+                id: 900,
+                pid: 8000,
+                layer,
+                owner: owner.into(),
+                exec_path: exec_path.map(ToOwned::to_owned),
+            };
+            let res = classify_target_hit(100, Some(500), Some(&hud), 910, 532, || {
+                Some(" [186,77..1326,797]".into())
+            })
+            .unwrap();
+            assert_eq!(res, TargetHit::SystemHud, "owner={owner} exec={exec_path:?}");
+            assert!(!res.should_focus_expected(), "must not refocus old window for {owner}");
+        }
+    }
+
+    #[test]
+    fn classify_target_hit_rejects_third_party_windows_and_spoofs_with_exact_error() {
+        for (owner, layer, exec_path) in [
+            ("Google Chrome", 0, Some("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")),
+            ("Slack", 0, Some("/Applications/Slack.app/Contents/MacOS/Slack")),
+            ("Terminal", 0, Some("/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal")),
+            ("", 0, None),
+            ("Dock", 20, Some("/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock")),
+            ("WindowManager", 0, None),
+            // Third-party app trying to spoof kCGWindowOwnerName = "Spotlight" (including via APFS Data volume)
+            ("Spotlight", 8, Some("/Applications/Evil.app/Contents/MacOS/Spotlight")),
+            ("Spotlight", 8, Some("/System/Volumes/Data/Applications/Evil.app/Contents/MacOS/Spotlight")),
+            ("Spotlight", 8, Some("/System/Volumes/Data/private/tmp/Spotlight")),
+            // Desktop widget layer (< 0) from NotificationCenter
+            (
+                "NotificationCenter",
+                -2147483601,
+                Some("/System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter"),
+            ),
+        ] {
+            let other = buadive_uia::WindowHit {
+                id: 200,
+                pid: 600,
+                layer,
+                owner: owner.into(),
+                exec_path: exec_path.map(ToOwned::to_owned),
+            };
+            let err = classify_target_hit(100, Some(500), Some(&other), 910, 532, || {
+                Some(" [186,77..1326,797]".into())
+            })
+            .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "Point (910,532) is outside the observed window [186,77..1326,797] or obscured. Use coordinates strictly inside the window bounds or refresh the UI.",
+                "owner={owner} layer={layer} exec={exec_path:?}",
+            );
+        }
+
+        let none_err = classify_target_hit(100, Some(500), None, 910, 532, || None).unwrap_err();
+        assert_eq!(none_err.to_string(), "Point (910,532) is outside any visible window.");
+    }
+
+    #[test]
+    fn classify_target_hit_allows_unscoped_expected_zero_without_focusing() {
+        let any_win = buadive_uia::WindowHit {
+            id: 200,
+            pid: 600,
+            layer: 0,
+            owner: "Slack".into(),
+            exec_path: Some("/Applications/Slack.app/Contents/MacOS/Slack".into()),
+        };
+        let res = classify_target_hit(0, None, Some(&any_win), 250, 250, || None).unwrap();
+        assert_eq!(res, TargetHit::Unscoped);
+        assert!(!res.should_focus_expected());
     }
 }

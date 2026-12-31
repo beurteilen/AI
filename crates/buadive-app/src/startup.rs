@@ -30,12 +30,12 @@ pub fn startup_command(exe: &Path) -> String {
 }
 
 /// Enables or disables starting BUA Dive automatically when the current user signs in.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 pub fn set_launch_at_startup(_enabled: bool) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 #[allow(dead_code)]
 pub fn is_launch_at_startup_enabled() -> bool {
     false
@@ -138,4 +138,37 @@ mod tests {
             r#""C:\Users\Ali\AppData\Local\Programs\BUA Dive\buadive.exe" gui --background"#
         );
     }
+}
+
+#[cfg(target_os = "linux")]
+fn autostart() -> std::path::PathBuf {
+    buadive_core::paths::config_root().join("autostart/buadive.desktop")
+}
+
+#[cfg(target_os = "linux")]
+pub fn set_launch_at_startup(enabled: bool) -> Result<()> {
+    let path = autostart();
+    if enabled {
+        let exe = std::env::current_exe()?;
+        let exe = exe.to_string_lossy();
+        anyhow::ensure!(
+            !exe.contains(['\n', '\r', '"', '`', '$', '\\']),
+            "Unsupported executable path"
+        );
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(
+            path,
+            format!(
+                "[Desktop Entry]\nType=Application\nName=BUA Dive\nExec=\"{}\" gui --background\n",
+                exe.replace('%', "%%")
+            ),
+        )?;
+    } else if path.is_file() {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+#[cfg(target_os = "linux")]
+pub fn is_launch_at_startup_enabled() -> bool {
+    autostart().is_file()
 }

@@ -95,6 +95,14 @@ impl SpeakerVerifier {
         }
     }
 
+    pub(crate) fn requires_verification(&self) -> bool {
+        self.enabled && self.profile.is_some()
+    }
+
+    pub(crate) fn empty_for_enrollment(&self) -> Self {
+        Self::new(self.enabled, self.threshold, None)
+    }
+
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
     }

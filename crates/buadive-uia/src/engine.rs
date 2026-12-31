@@ -11,13 +11,21 @@ mod platform;
 #[cfg(target_os = "macos")]
 #[path = "engine/macos.rs"]
 mod platform;
+#[cfg(target_os = "linux")]
+#[path = "engine/linux.rs"]
+mod platform;
+#[cfg(target_os = "linux")]
+pub(crate) mod x11;
 
 use platform::Backend;
 pub use platform::enumerate_visible_windows;
 #[cfg(windows)]
 pub use platform::window_info_from_hwnd;
 #[cfg(target_os = "macos")]
-pub use platform::{foreground_window, window_at, window_element, window_info, window_pid};
+pub use platform::{
+    foreground_window, is_system_hud_at, is_system_hud_owner, is_verified_system_hud_owner,
+    window_at, window_element, window_hit_at, window_info, window_pid, WindowHit,
+};
 
 #[derive(Debug, Clone)]
 pub struct UiaActionResult {
@@ -311,6 +319,11 @@ impl UiaEngine {
         self.capture_foreground(max_nodes, false).await
     }
 
+    /// Read-only foreground snapshot for background observation rings (never overwrites live `eN` element bindings).
+    pub async fn observe_foreground(&self, max_nodes: usize) -> Result<UiSnapshot> {
+        self.capture_foreground(max_nodes, true).await
+    }
+
     // Watcher snapshots must never replace the agent's ID -> element bindings.
     pub(crate) async fn capture_foreground(&self, max_nodes: usize, observe_only: bool) -> Result<UiSnapshot> {
         let (tx, rx) = oneshot::channel();
@@ -511,7 +524,10 @@ impl NodeFilter {
             || matches!(node.role.as_str(), "edit" | "combo" | "doc")
             || (node.role == "btn" && is_primary_action_name(&node.name));
         let is_high_priority = is_compose_or_primary
-            || matches!(node.role.as_str(), "btn" | "link" | "chk" | "rad" | "slider");
+            || matches!(
+                node.role.as_str(),
+                "btn" | "link" | "tab" | "menu" | "chk" | "rad" | "slider"
+            );
 
         // Reserve the final slots for focused/compose/download/primary controls so browser
         // chrome NEVER crowds out downloadable document links, Download buttons, or composers!
@@ -724,9 +740,30 @@ pub fn is_browser_process(process_name: &str) -> bool {
         ]
         .contains(&p.as_str());
     }
+    if cfg!(target_os = "linux") {
+        return matches!(p.trim_end_matches(".exe"),
+            "dia" | "chrome" | "google chrome" | "google-chrome" | "google-chrome-stable"
+            | "com.google.chrome" | "chromium" | "chromium-browser" | "org.chromium.chromium"
+            | "msedge" | "microsoft-edge" | "microsoft-edge-stable" | "arc"
+            | "brave" | "brave-browser" | "brave-browser-stable" | "com.brave.browser"
+            | "firefox" | "firefox-bin" | "firefox-esr" | "org.mozilla.firefox"
+            | "opera" | "vivaldi" | "vivaldi-bin" | "vivaldi-stable"
+            | "zen" | "zen-bin" | "zen-browser" | "app.zen_browser.zen");
+    }
     ["dia", "chrome", "msedge", "arc", "brave", "firefox", "opera", "vivaldi", "zen"]
         .iter()
         .any(|k| p.contains(k))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn desktop_browser_executable_and_app_ids() {
+    for name in ["chromium-browser", "org.chromium.Chromium", "Zen", "app.zen_browser.zen", "google-chrome"] {
+        assert!(is_browser_process(name), "{name}");
+    }
+    for name in ["Obsidian", "Archive Manager", "Chromium WebView", "frozen"] {
+        assert!(!is_browser_process(name), "{name}");
+    }
 }
 
 pub fn score_browser_tab_match(tab_title: &str, queries: &[String]) -> usize {
@@ -818,4 +855,43 @@ mod tests {
         assert!(is_document_or_download_node(&make_node("btn", "Download", None)));
         assert!(!is_document_or_download_node(&make_node("btn", "Snooze thread", None)));
     }
+
+    #[test]
+    fn node_filter_preserves_tabs_and_menus_past_general_cap() {
+        let mut filter = NodeFilter::new(90);
+        let mut nodes: Vec<UiNode> = (0..58)
+            .map(|i| UiNode {
+                id: format!("e{}", i + 1),
+                role: "text".into(),
+                name: format!("Label {i}"),
+                is_enabled: true,
+                rect: Rect { left: 10, top: (i as i32) * 20, right: 120, bottom: (i as i32) * 20 + 18 },
+                ..Default::default()
+            })
+            .collect();
+        let popular_tab = UiNode {
+            id: "e59".into(),
+            role: "tab".into(),
+            name: "Popular".into(),
+            is_enabled: true,
+            rect: Rect { left: 200, top: 200, right: 280, bottom: 230 },
+            ..Default::default()
+        };
+        assert!(filter.admit(&popular_tab, &nodes), "tab 'Popular' must survive past general_cap!");
+        nodes.push(popular_tab);
+        let menu_item = UiNode {
+            id: "e60".into(),
+            role: "menu".into(),
+            name: "Sort".into(),
+            is_enabled: true,
+            rect: Rect { left: 300, top: 200, right: 360, bottom: 230 },
+            ..Default::default()
+        };
+        assert!(filter.admit(&menu_item, &nodes), "menu item must survive past general_cap!");
+    }
 }
+
+#[cfg(target_os = "linux")]
+pub(crate) use platform::SCRIPT;
+#[cfg(target_os = "linux")]
+pub use platform::{desktop_action, foreground_window, manage_window, window_at, window_info};

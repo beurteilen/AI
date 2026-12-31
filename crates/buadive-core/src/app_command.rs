@@ -1,4 +1,5 @@
-//! Spoken or typed commands that control BUA Dive itself, in English and Indonesian.
+//! Spoken or typed commands that control BUA Dive itself, in English, Indonesian, Romanian,
+//! French, Russian and Chinese.
 //!
 //! Only an utterance made up entirely of known commands and polite filler matches, so "stop
 //! listening to music" and "hide the notch and open YouTube" still go to the model.
@@ -7,6 +8,8 @@ use std::sync::LazyLock;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppCommand {
     StopListening,
+    HideOutput,
+    StopSpeaking,
     HideNotch,
     ShowNotch,
     OpenWindow,
@@ -82,6 +85,41 @@ static PHRASES: LazyLock<Vec<(String, AppCommand)>> = LazyLock::new(|| {
         &["bua dive", "buadive", "your window", "your settings", "the app window", "bua dive settings"], "");
     add(OpenWindow, &["buka", "tampilkan"],
         &["bua dive", "buadive", "aplikasi bua dive", "jendela bua dive", "jendela aplikasi", "pengaturan bua dive"], "");
+
+    // Romanian, without diacritics. "notch-ul" arrives here as "notch ul".
+    let notch_ro: Vec<String> = ["notch", "noch", "nutch"].iter()
+        .flat_map(|n| ["", "ul", " ul", " ul asta"].map(|s| format!("{n}{s}"))).collect();
+    let notch_ro: Vec<&str> = notch_ro.iter().map(String::as_str).collect();
+    add(StopListening, &["nu mai", "nu ma mai"], &["asculta"], "");
+    add(StopListening, &["opreste", "opreste te din"], &["ascultarea", "ascultat"], "");
+    add(StopListening, &["opreste", "inchide", "dezactiveaza"], &["microfonul", "microfon", "modul vocal"], "");
+    add(HideNotch, &["ascunde", "inchide"], &notch_ro, "");
+    add(ShowNotch, &["arata", "arata mi", "afiseaza"], &notch_ro, "");
+    add(OpenWindow, &["deschide", "arata"],
+        &["bua dive", "buadive", "aplicatia bua dive", "fereastra bua dive", "setarile bua dive"], "");
+    // French, without accents or apostrophes: "arrête d'écouter" arrives here as "arrete decouter".
+    // "Coupe le micro" often means the one in a call, so that verb needs "ton".
+    let notch_fr: Vec<String> = ["notch", "noch", "encoche"].iter()
+        .flat_map(|n| ["", "le ", "la ", "l", "ton ", "cette "].map(|the| format!("{the}{n}"))).collect();
+    let notch_fr: Vec<&str> = notch_fr.iter().map(String::as_str).collect();
+    add(StopListening, &["arrete", "arreter", "arretes", "arretez"], &["decouter", "de mecouter", "lecoute"], "");
+    add(StopListening, &["necoute", "ne mecoute"], &["plus", "pas"], "");
+    add(StopListening, &["coupe", "couper", "coupes", "desactive", "desactiver", "eteins", "eteindre", "ferme"],
+        &["ton micro", "ton microphone"], "");
+    add(StopListening, &["desactive", "desactiver", "eteins", "eteindre"], &["le micro", "le microphone", "le mode vocal"], "");
+    add(HideNotch, &["cache", "cacher", "masque", "masquer", "enleve", "enlever", "ferme", "fermer"], &notch_fr, "");
+    add(ShowNotch, &["montre", "montrer", "affiche", "afficher", "remets", "remettre"], &notch_fr, "");
+    add(OpenWindow, &["ouvre", "ouvrir", "montre", "affiche", "afficher"],
+        &["bua dive", "buadive", "ta fenetre", "tes parametres", "tes reglages", "la fenetre de bua dive"], "");
+    add(HideOutput, &["hide", "dismiss", "close"], &[
+        "output", "the output", "the notch output", "notch output", "the reply", "reply", "the answer",
+    ], "");
+    for phrase in ["done reading", "im done reading", "finished reading"] {
+        out.push((phrase.into(), HideOutput));
+    }
+    for phrase in ["shush", "quiet", "be quiet", "stop speaking", "stop reading aloud"] {
+        out.push((phrase.into(), StopSpeaking));
+    }
     out
 });
 
@@ -93,12 +131,17 @@ const LEADING: &[&str] = &[
     "oke", "eh", "tolong", "ayo", "coba", "dan", "lalu", "terus", "kemudian", "sekalian", "sekarang",
     "bisa", "bisakah", "kamu", "bisa kamu", "bisakah kamu", "kamu bisa", "saya mau kamu", "aku mau kamu",
     "minta aplikasinya", "suruh aplikasinya", "minta aplikasi", "suruh aplikasi",
+    "te rog", "va rog", "poti sa", "hai", "si", "apoi", "acum",
+    "tu peux", "peux tu", "est ce que tu peux", "sil te plait", "stp", "svp", "et", "puis", "ensuite", "maintenant", "bon", "alors",
+    "faut", "il faut", "essaie de",
 ];
 const TRAILING: &[&str] = &[
     "please", "now", "right now", "for now", "for me", "for a while", "for a bit", "anymore",
     "any more", "again", "too", "as well", "thanks", "thank you", "ok", "okay", "oke",
     "dong", "deh", "ya", "dulu", "sekarang", "lagi", "sebentar", "saja", "aja", "juga", "tolong",
     "makasih", "terima kasih",
+    "te rog", "va rog", "acum", "un pic", "putin", "din nou", "mersi", "multumesc",
+    "sil te plait", "sil vous plait", "stp", "svp", "maintenant", "un peu", "pour linstant", "encore", "merci",
 ];
 
 struct Scan {
@@ -118,7 +161,7 @@ fn longest<'a>(text: &str, entries: impl Iterator<Item = &'a str>) -> Option<usi
 }
 
 fn scan(raw: &str) -> Scan {
-    let text = raw.to_lowercase().replace(['\'', '’'], "");
+    let text = crate::french::fold(&crate::romanian::fold(raw)).replace(['\'', '’'], "");
     let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let mut rest = words.join(" ");
     let mut commands = Vec::new();
@@ -151,6 +194,12 @@ fn scan(raw: &str) -> Scan {
 
 /// The app commands in a complete utterance, in order, or `None` if it asks for anything else.
 pub fn parse(raw: &str) -> Option<Vec<AppCommand>> {
+    if let Some(cmds) = crate::chinese::app_commands(raw) {
+        return Some(cmds);
+    }
+    if let Some(cmds) = crate::russian::app_commands(raw) {
+        return Some(cmds);
+    }
     let scan = scan(raw);
     (scan.rest.is_empty() && !scan.dangling && !scan.commands.is_empty()).then_some(scan.commands)
 }
@@ -158,6 +207,9 @@ pub fn parse(raw: &str) -> Option<Vec<AppCommand>> {
 /// Whether unfinished speech could still turn out to be only app commands. Until that is settled
 /// it must not start a task, and "stop listening" must not act before "... to music" is heard.
 pub fn may_become(raw: &str) -> bool {
+    if crate::chinese::may_become_app_command(raw) || crate::russian::may_become_app_command(raw) {
+        return true;
+    }
     let scan = scan(raw);
     if scan.rest.is_empty() {
         return raw.chars().any(char::is_alphanumeric);
@@ -175,6 +227,10 @@ mod tests {
     #[test]
     fn natural_variations_map_to_app_commands() {
         for (text, want) in [
+            ("Hide the output, please.", vec![HideOutput]),
+            ("Done reading.", vec![HideOutput]),
+            ("Quiet!", vec![StopSpeaking]),
+            ("Shush and hide the reply.", vec![StopSpeaking, HideOutput]),
             ("Stop listening.", vec![StopListening]),
             ("You can stop listening now.", vec![StopListening]),
             ("Don't listen any more.", vec![StopListening]),
@@ -199,6 +255,36 @@ mod tests {
             ("Berhenti dengerin dan sembunyikan note", vec![StopListening, HideNotch]),
             ("Munculkan notnya lagi.", vec![ShowNotch]),
             ("Buka jendela aplikasi.", vec![OpenWindow]),
+            ("Nu mai asculta.", vec![StopListening]),
+            ("Te rog oprește microfonul", vec![StopListening]),
+            ("Ascunde notch-ul, te rog.", vec![HideNotch]),
+            ("Nu mai asculta și ascunde notch-ul", vec![StopListening, HideNotch]),
+            ("Arată notch-ul din nou", vec![ShowNotch]),
+            ("Deschide BUA Dive", vec![OpenWindow]),
+            ("Arrête d'écouter.", vec![StopListening]),
+            ("Arrête de m’écouter, s'il te plaît", vec![StopListening]),
+            ("N'écoute plus", vec![StopListening]),
+            ("Tu peux couper ton micro ?", vec![StopListening]),
+            ("Cache le notch", vec![HideNotch]),
+            ("Affiche l'encoche", vec![ShowNotch]),
+            ("Ouvre tes paramètres", vec![OpenWindow]),
+            ("停止监听。", vec![StopListening]),
+            ("请隐藏灵动岛", vec![HideNotch]),
+            ("停止监听并隐藏灵动岛", vec![StopListening, HideNotch]),
+            ("显示灵动岛", vec![ShowNotch]),
+            ("Перестань слушать.", vec![StopListening]),
+            ("Пожалуйста, выключи микрофон.", vec![StopListening]),
+            ("Можешь скрыть вырез?", vec![HideNotch]),
+            ("Покажи островок", vec![ShowNotch]),
+            ("Открой BUA Dive.", vec![OpenWindow]),
+            ("Открой буа дайв", vec![OpenWindow]),
+            ("Открой главное окно", vec![OpenWindow]),
+            ("Скрой ответ.", vec![HideOutput]),
+            ("Перестань говорить", vec![StopSpeaking]),
+            ("Тихо!", vec![StopSpeaking]),
+            ("Перестань слушать и скрой вырез", vec![StopListening, HideNotch]),
+            ("Перестань слушать, а потом скрой вырез.", vec![StopListening, HideNotch]),
+            ("Скрой вырез, потом перестань слушать", vec![HideNotch, StopListening]),
         ] {
             assert_eq!(parse(text), Some(want), "{text}");
             assert!(may_become(text), "{text}");
@@ -225,9 +311,26 @@ mod tests {
             "Stop listening and hide the notes",
             "Hide the taskbar",
             "Tutup note",
+            "Nu mai asculta muzica",
+            "Oprește",
+            "Ascunde bara de activități",
+            "Ascunde notch-ul și deschide YouTube",
+            "Arrête d'écouter la musique",
+            "Coupe le micro",
+            "Écoute",
+            "Cache la barre des tâches",
+            "Cache le notch et ouvre YouTube",
+            "Ouvre les paramètres",
             "Open settings",
             "Hide the notch and open YouTube",
             "Stop listening and",
+            "Не скрывай вырез",
+            "Не выключай микрофон",
+            "Перестань слушать музыку",
+            "Скрой вырез и открой YouTube",
+            "Скрой панель задач",
+            "Открой калькулятор",
+            "Перестань слушать и",
         ] {
             assert_eq!(parse(text), None, "{text}");
         }
@@ -235,11 +338,14 @@ mod tests {
 
     #[test]
     fn unfinished_app_commands_are_recognised_without_holding_back_other_requests() {
-        for text in ["Hide", "Hide the no", "Could you ask the app", "Stop listening and hide the", "Hide the notch for", "Berhenti dengerin dan"] {
+        for text in ["Hide", "Hide the no", "Could you ask the app", "Stop listening and hide the", "Hide the notch for", "Berhenti dengerin dan",
+            "Скрой выр", "Перестань слушать и", "Можешь выкл", "Открой буа"] {
             assert!(may_become(text), "{text}");
         }
         for text in ["", "Open YouTube", "Open calculator", "Close the tab", "Scroll down", "Show me the weather",
-            "Stop listening to music", "Hide the notch and open YouTube", "Buka YouTube", "Can you find"] {
+            "Stop listening to music", "Hide the notch and open YouTube", "Buka YouTube", "Can you find",
+            "Deschide YouTube", "Oprește muzica", "Arată-mi vremea",
+            "Открой калькулятор", "Не скрывай вырез", "Не выключай микрофон", "Перестань слушать музыку", "Скрой вырез и открой YouTube"] {
             assert!(!may_become(text), "{text}");
         }
     }

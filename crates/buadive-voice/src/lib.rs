@@ -1,20 +1,26 @@
+#[cfg(target_os = "linux")]
+pub mod audience;
 pub mod capture;
 pub mod corrector;
 #[cfg(target_os = "macos")]
 mod echo;
 pub mod ffi;
+#[cfg(windows)]
+pub mod raw_mic;
 pub mod resampler;
 pub mod ring;
 pub mod silero;
 pub mod speaker;
 pub mod speech_out;
+mod playback;
+pub use playback::play_speech;
 pub mod steerer;
 pub mod vad;
 
 pub use capture::{list_input_devices, probe_microphone, VoiceEngine, VoiceUiState};
 pub use corrector::{ContextSpeechCorrector, CorrectionContext, CorrectionOutcome};
 #[cfg(target_os = "macos")]
-pub use echo::show_microphone_modes;
+pub use echo::{microphone_access, show_microphone_modes};
 pub use ffi::TranscribeEngine;
 pub use resampler::Resampler16k;
 pub use ring::{AudioRingBuffer, TimestampedFrame};

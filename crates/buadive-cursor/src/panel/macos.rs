@@ -173,11 +173,14 @@ impl Drop for Panel {
 
 pub(crate) use crate::screenshot::display_at as monitor_at;
 
-/// Pixels per point on the main display.
-pub(crate) fn main_scale() -> f32 {
-    // Only reads a number, as in `usable_screen_at`.
-    let mtm = unsafe { MainThreadMarker::new_unchecked() };
-    objc2_app_kit::NSScreen::screens(mtm).firstObject().map_or(1., |s| s.backingScaleFactor() as f32).max(1.)
+pub(crate) fn caption_screen_at(x: i32, y: i32) -> Option<crate::caption::Screen> {
+    use objc2_core_graphics::{CGDisplayCopyDisplayMode, CGDisplayMode};
+    let (id, bounds) = crate::screenshot::display_with_id_at(x, y)?;
+    let scale = CGDisplayCopyDisplayMode(id).map_or(1., |mode| {
+        let points = CGDisplayMode::width(Some(&mode)).max(1);
+        CGDisplayMode::pixel_width(Some(&mode)) as f32 / points as f32
+    });
+    Some(crate::caption::Screen { bounds, scale: scale.max(1.) })
 }
 
 pub fn escape_down() -> bool {

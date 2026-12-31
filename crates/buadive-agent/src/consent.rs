@@ -49,8 +49,140 @@ pub(crate) fn approval_label(
                 _ => None,
             }
         }
-        _ => None,
+        // Safe explicit allowlist (#62): read-only observation, navigation, canvas, and non-exfiltrating tools.
+        "wait" | "watch_dom" | "inspect" | "list_windows" | "list_apps" | "list_files"
+        | "scroll" | "drag" | "relative_move" | "draw_strokes" | "annotate_screen" | "highlight"
+        | "clear_annotations" | "show_numbers" | "hide_numbers" | "memory_search"
+        | "memory_read" | "memory_save" | "app_control" | "done" | "switch_tab"
+        | "screenshot" | "snippet" | "clipboard_write" | "escape" => None,
+        // Hardened high-risk tools (#62): gate dangerous URI schemes, executable paths, shell
+        // interpreters, sensitive files (config.json/.ssh/.env/keys), and clipboard exfiltration!
+        "open_url" => {
+            let url = args["url"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+            let safe_http = !url.contains(':')
+                || url.starts_with("https://")
+                || url.starts_with("http://");
+            (!safe_http).then(|| format!("open non-web URL '{}'", url.chars().take(48).collect::<String>()))
+        }
+        "open_path" => {
+            let raw = args["path"].as_str().unwrap_or("").trim();
+            if is_executable_path(raw) || is_sensitive_path(raw) {
+                Some(format!("open '{}'", raw.chars().take(48).collect::<String>()))
+            } else {
+                None
+            }
+        }
+        "open_app" => {
+            let app = args["app"].as_str().unwrap_or("").trim();
+            let has_args = args["args"].as_str().is_some_and(|a| !a.trim().is_empty());
+            // Fork change: a file path or a link scheme is launched directly, so it asks first.
+            // A plain app name such as "firefox" has none of these characters.
+            let is_path_or_uri = app.contains([':', '/', '\\']);
+            if is_shell_or_script_app(app) || (has_args && is_executable_path(app)) || is_path_or_uri {
+                Some(format!("launch '{}'", app.chars().take(48).collect::<String>()))
+            } else {
+                None
+            }
+        }
+        "read_file" => {
+            let raw = args["path"].as_str().unwrap_or("").trim();
+            if is_sensitive_path(raw) || is_outside_user_folders(raw) {
+                Some(format!("read '{}'", raw.chars().take(48).collect::<String>()))
+            } else {
+                None
+            }
+        }
+        "clipboard_read" => Some("read clipboard".into()),
+        "clipboard_copy_files" => {
+            let sensitive = args["paths"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+                .chain(args["path"].as_str())
+                .find(|p| is_sensitive_path(p));
+            sensitive.map(|p| format!("copy '{}'", p.chars().take(48).collect::<String>()))
+        }
+        "drag_drop" => None,
+        "window_control" | "focus_window" => None,
+        // Default-deny any unrecognized/future tool (#62).
+        other => Some(format!("run tool '{other}'")),
     }
+}
+
+fn is_executable_path(raw: &str) -> bool {
+    let low = raw.trim().trim_matches('"').to_ascii_lowercase();
+    [
+        ".exe", ".bat", ".cmd", ".com", ".msi", ".ps1", ".vbs", ".vbe", ".js", ".jse",
+        ".wsf", ".wsh", ".scr", ".lnk", ".pif", ".reg", ".sh", ".command", ".appimage",
+    ]
+    .iter()
+    .any(|ext| low.ends_with(ext))
+}
+
+/// Takes an app name or a launch target.
+pub(crate) fn is_shell_or_script_app(app: &str) -> bool {
+    let stem = app
+        .trim()
+        .trim_matches('"')
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let stem = [".exe", ".lnk", ".app"].iter().find_map(|ext| stem.strip_suffix(ext)).unwrap_or(&stem);
+    matches!(
+        stem,
+        "cmd" | "pwsh" | "wscript" | "cscript" | "mshta" | "regedit" | "wt"
+            | "bash" | "sh" | "zsh" | "fish" | "wsl" | "rundll32" | "certutil"
+    ) || ["powershell", "terminal", "command prompt"].iter().any(|name| stem.contains(name))
+}
+
+fn is_sensitive_path(raw: &str) -> bool {
+    let norm = raw.trim().trim_matches('"').replace('\\', "/").to_ascii_lowercase();
+    [
+        "buadive-computer/config.json",
+        "/.ssh/",
+        "/.aws/",
+        "/.gnupg/",
+        "/.t3/",
+        "/.gemini/",
+        "/.codex/",
+        "/.claude/",
+        "/.env",
+        "/.npmrc",
+        "/.pypirc",
+        "id_rsa",
+        "id_ed25519",
+        "credentials",
+        "keychain",
+        "/appdata/",
+        "secret",
+        "token.json",
+    ]
+    .iter()
+    .any(|pat| norm.contains(pat) || norm.ends_with(pat.trim_start_matches('/')))
+}
+
+fn is_outside_user_folders(raw: &str) -> bool {
+    let trimmed = raw.trim().trim_matches('"');
+    let low = trimmed.to_ascii_lowercase();
+    if matches!(low.as_str(), "desktop" | "downloads" | "documents" | "docs" | "pictures" | "videos" | "music")
+        || low.starts_with("~/")
+        || low.starts_with(r"~\")
+        || low.starts_with("desktop/")
+        || low.starts_with(r"desktop\")
+        || low.starts_with("downloads/")
+        || low.starts_with(r"downloads\")
+        || low.starts_with("documents/")
+        || low.starts_with(r"documents\")
+    {
+        return false;
+    }
+    let resolved = buadive_cursor::AppCatalog::resolve_known_path(trimmed);
+    let Some(home) = buadive_core::paths::home_dir() else {
+        return true;
+    };
+    !resolved.starts_with(&home)
 }
 
 fn click_label(args: &Value, snap: Option<&UiSnapshot>, number: Option<&SomCandidate>) -> Option<String> {
@@ -177,7 +309,10 @@ mod tests {
 
     #[test]
     fn a_click_is_judged_by_the_control_it_hits() {
-        for name in ["Send", "Delete…", "Buy now", "Wyślij", "USUŃ", "Kup teraz", "Zamawiam i płacę"] {
+        for name in ["Send", "Delete…", "Buy now", "Wyślij", "USUŃ", "Kup teraz", "Zamawiam i płacę",
+            "Trimite", "ȘTERGE", "Sterge", "Plătește acum", "Cumpără",
+            "Envoyer", "Payer 5 000 FCFA", "Supprimer définitivement", "Passer la commande", "Confirmer l’achat",
+            "Zahlungspflichtig bestellen"] {
             let s = snap("Shop", vec![node("e1", "btn", "Cancel", 0), node("e2", "btn", name, 100)]);
             for args in [json!({"id": "e2"}), json!({"x": 140, "y": 20}), json!({"id": "e2", "name": "OK"})] {
                 assert_eq!(ask("click", args.clone(), &s).as_deref(), Some(name), "{args}");
@@ -285,6 +420,45 @@ mod tests {
         }
         for keys in ["cmd+c", "delete", "cmd+backspace", "+"] {
             assert_eq!(ask("hotkey", json!({"keys": keys}), &s), None, "{keys}");
+        }
+    }
+
+    #[test]
+    fn consent_gate_is_default_deny_and_gates_high_risk_exfiltration_and_execution_tools() {
+        let s = snap("Browser", vec![]);
+        // Safe allowlisted tools
+        for (tool, args) in [
+            ("inspect", json!({})),
+            ("wait", json!({"ms": 500})),
+            ("list_windows", json!({})),
+            ("open_url", json!({"url": "https://github.com/AliSharjeell/BUADive"})),
+            ("open_app", json!({"app": "calc"})),
+            ("open_app", json!({"app": "chrome", "args": "https://example.com"})),
+            ("open_path", json!({"path": "Downloads"})),
+            ("read_file", json!({"path": "Documents/notes.txt"})),
+        ] {
+            assert_eq!(ask(tool, args.clone(), &s), None, "expected safe: {tool} {args}");
+        }
+        // High-risk tools MUST require user approval!
+        for (tool, args) in [
+            ("open_url", json!({"url": "file:///C:/Windows/System32/calc.exe"})),
+            ("open_url", json!({"url": "javascript:alert(1)"})),
+            ("open_path", json!({"path": "Downloads/installer.exe"})),
+            ("open_path", json!({"path": "Desktop/run.bat"})),
+            ("open_app", json!({"app": "powershell.exe", "args": "-c whoami"})),
+            ("open_app", json!({"app": "cmd"})),
+            ("open_app", json!({"app": "Terminal", "args": "cmd /c whoami"})),
+            ("open_app", json!({"app": "wt"})),
+            ("open_app", json!({"app": "Command Prompt"})),
+            ("open_app", json!({"app": "Windows PowerShell"})),
+            ("read_file", json!({"path": r"C:\Users\alice\AppData\Roaming\BUADive-Computer\config.json"})),
+            ("read_file", json!({"path": "~/.ssh/id_ed25519"})),
+            ("read_file", json!({"path": "/etc/passwd"})),
+            ("clipboard_read", json!({})),
+            ("clipboard_copy_files", json!({"paths": ["~/.ssh/id_rsa"]})),
+            ("unknown_future_tool", json!({})),
+        ] {
+            assert!(ask(tool, args.clone(), &s).is_some(), "expected approval required: {tool} {args}");
         }
     }
 }
